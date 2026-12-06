@@ -10,7 +10,7 @@ name = "omnibuf"
 crate-type = ["cdylib"]
 
 [dependencies]
-ext-php-rs = "=0.17.0"
+ext-php-rs = "=0.17.1"
 omnibuf_core = { package = "omnibuf", version = "0.1.11", default-features = false }
 
 [profile.release]
