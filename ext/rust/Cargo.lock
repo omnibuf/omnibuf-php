@@ -375,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "ext-php-rs"
-version = "0.17.2"
+version = "0.17.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ef415c1f69f0eb8b9596556eed57f127bdf70fa650fb457ddb8e7a249eabee6"
+checksum = "6f1d7fa5290cf90bfe11a1d54cc7220caaf6601e2064bad9b8e65c43ad21387e"
 dependencies = [
  "anyhow",
  "bindgen",
@@ -409,9 +409,9 @@ dependencies = [
 
 [[package]]
 name = "ext-php-rs-derive"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca0162040b0af1a685630d714e379f8fab3bf3934181353b0d4afe1c51bbcc23"
+checksum = "782ea5e6d4b97a6af8a785440fcd1632c1d367fca007a07b4e9a92709144d8e6"
 dependencies = [
  "convert_case",
  "darling",
