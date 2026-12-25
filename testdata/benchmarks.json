@@ -13,35 +13,35 @@
             "results": [
                 {
                     "name": "OmniBuf (Generated)",
-                    "nsPerOp": 333,
-                    "opsPerSec": 3007480,
+                    "nsPerOp": 344,
+                    "opsPerSec": 2909928,
                     "wireBytes": 365,
                     "highlight": true,
                     "baseline": true
                 },
                 {
                     "name": "OmniBuf (Attributes)",
-                    "nsPerOp": 371,
-                    "opsPerSec": 2693574,
+                    "nsPerOp": 389,
+                    "opsPerSec": 2572284,
                     "wireBytes": 366,
                     "highlight": true
                 },
                 {
                     "name": "google/protobuf (C ext)",
                     "nsPerOp": 394,
-                    "opsPerSec": 2535645,
+                    "opsPerSec": 2536579,
                     "wireBytes": 341
                 },
                 {
                     "name": "google/protobuf (pure PHP)",
-                    "nsPerOp": 88004,
-                    "opsPerSec": 11363,
+                    "nsPerOp": 89342,
+                    "opsPerSec": 11193,
                     "wireBytes": 341
                 },
                 {
                     "name": "json_encode (stdlib)",
-                    "nsPerOp": 1404,
-                    "opsPerSec": 712136,
+                    "nsPerOp": 1395,
+                    "opsPerSec": 716909,
                     "wireBytes": 803
                 }
             ]
@@ -53,31 +53,31 @@
             "results": [
                 {
                     "name": "OmniBuf (Generated)",
-                    "nsPerOp": 1633,
-                    "opsPerSec": 612362,
+                    "nsPerOp": 1669,
+                    "opsPerSec": 599088,
                     "highlight": true,
                     "baseline": true
                 },
                 {
                     "name": "OmniBuf (Attributes)",
-                    "nsPerOp": 1732,
-                    "opsPerSec": 577369,
+                    "nsPerOp": 1756,
+                    "opsPerSec": 569583,
                     "highlight": true
                 },
                 {
                     "name": "google/protobuf (C ext)",
-                    "nsPerOp": 3606,
-                    "opsPerSec": 277346
+                    "nsPerOp": 3612,
+                    "opsPerSec": 276856
                 },
                 {
                     "name": "google/protobuf (pure PHP)",
-                    "nsPerOp": 49657,
-                    "opsPerSec": 20138
+                    "nsPerOp": 49880,
+                    "opsPerSec": 20048
                 },
                 {
                     "name": "json_decode (stdlib)",
-                    "nsPerOp": 4246,
-                    "opsPerSec": 235513
+                    "nsPerOp": 4265,
+                    "opsPerSec": 234475
                 }
             ]
         },
@@ -88,25 +88,25 @@
             "results": [
                 {
                     "name": "OmniBuf (Generated)",
-                    "nsPerOp": 404,
-                    "opsPerSec": 2477023,
+                    "nsPerOp": 400,
+                    "opsPerSec": 2501898,
                     "highlight": true,
                     "baseline": true
                 },
                 {
                     "name": "google/protobuf (C ext)",
-                    "nsPerOp": 855,
-                    "opsPerSec": 1169131
+                    "nsPerOp": 826,
+                    "opsPerSec": 1210689
                 },
                 {
                     "name": "google/protobuf (pure PHP)",
-                    "nsPerOp": 46801,
-                    "opsPerSec": 21367
+                    "nsPerOp": 46924,
+                    "opsPerSec": 21311
                 },
                 {
                     "name": "json_decode (stdlib)",
-                    "nsPerOp": 3638,
-                    "opsPerSec": 274893
+                    "nsPerOp": 3813,
+                    "opsPerSec": 262268
                 }
             ]
         },
@@ -117,25 +117,25 @@
             "results": [
                 {
                     "name": "OmniBuf (Generated)",
-                    "nsPerOp": 887,
-                    "opsPerSec": 1127734,
+                    "nsPerOp": 879,
+                    "opsPerSec": 1137419,
                     "highlight": true,
                     "baseline": true
                 },
                 {
                     "name": "google/protobuf (C ext)",
-                    "nsPerOp": 1353,
-                    "opsPerSec": 738918
+                    "nsPerOp": 1329,
+                    "opsPerSec": 752686
                 },
                 {
                     "name": "google/protobuf (pure PHP)",
-                    "nsPerOp": 137191,
-                    "opsPerSec": 7289
+                    "nsPerOp": 140489,
+                    "opsPerSec": 7118
                 },
                 {
                     "name": "json (stdlib)",
-                    "nsPerOp": 5052,
-                    "opsPerSec": 197930
+                    "nsPerOp": 5096,
+                    "opsPerSec": 196220
                 }
             ]
         },
@@ -146,35 +146,35 @@
             "results": [
                 {
                     "name": "OmniBuf (Generated)",
-                    "nsPerOp": 1551,
-                    "opsPerSec": 644553,
+                    "nsPerOp": 1480,
+                    "opsPerSec": 675640,
                     "wireBytes": 39255,
                     "highlight": true,
                     "baseline": true
                 },
                 {
                     "name": "OmniBuf (Attributes)",
-                    "nsPerOp": 1650,
-                    "opsPerSec": 606214,
+                    "nsPerOp": 1540,
+                    "opsPerSec": 649505,
                     "wireBytes": 39256,
                     "highlight": true
                 },
                 {
                     "name": "google/protobuf (C ext)",
-                    "nsPerOp": 2043,
-                    "opsPerSec": 489583,
+                    "nsPerOp": 2071,
+                    "opsPerSec": 482900,
                     "wireBytes": 39227
                 },
                 {
                     "name": "google/protobuf (pure PHP)",
-                    "nsPerOp": 1153155,
-                    "opsPerSec": 867,
+                    "nsPerOp": 1157967,
+                    "opsPerSec": 864,
                     "wireBytes": 39227
                 },
                 {
                     "name": "json_encode (stdlib)",
-                    "nsPerOp": 25522,
-                    "opsPerSec": 39182,
+                    "nsPerOp": 23444,
+                    "opsPerSec": 42654,
                     "wireBytes": 39681
                 }
             ]
@@ -186,25 +186,25 @@
             "results": [
                 {
                     "name": "OmniBuf (Generated)",
-                    "nsPerOp": 4334,
-                    "opsPerSec": 230747,
+                    "nsPerOp": 4782,
+                    "opsPerSec": 209134,
                     "highlight": true,
                     "baseline": true
                 },
                 {
                     "name": "google/protobuf (C ext)",
-                    "nsPerOp": 5564,
-                    "opsPerSec": 179734
+                    "nsPerOp": 5665,
+                    "opsPerSec": 176522
                 },
                 {
                     "name": "google/protobuf (pure PHP)",
-                    "nsPerOp": 1264665,
-                    "opsPerSec": 791
+                    "nsPerOp": 1135498,
+                    "opsPerSec": 881
                 },
                 {
                     "name": "json (stdlib)",
-                    "nsPerOp": 30619,
-                    "opsPerSec": 32659
+                    "nsPerOp": 30647,
+                    "opsPerSec": 32630
                 }
             ]
         }
