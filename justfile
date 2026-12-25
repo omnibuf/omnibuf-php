@@ -40,7 +40,7 @@ conformance:
     elif command -v conformance-runner >/dev/null 2>&1; then
         RUNNER="conformance-runner"
     elif command -v go >/dev/null 2>&1; then
-        exec go run github.com/omnibuf/omnibuf-go/cmd/conformance-runner@latest php bin/conformance-php
+        exec go run github.com/omnibuf/omnibuf-go/cmd/conformance-runner@v0.2.17 php bin/conformance-php
     else
         echo "conformance-runner binary not found; set CONFORMANCE_RUNNER or install conformance-runner" >&2
         exit 1
@@ -64,7 +64,7 @@ conformance-native: ext-build
     elif command -v conformance-runner >/dev/null 2>&1; then
         RUNNER="conformance-runner"
     elif command -v go >/dev/null 2>&1; then
-        exec go run github.com/omnibuf/omnibuf-go/cmd/conformance-runner@latest php -d extension=ext/modules/omnibuf.so bin/conformance-php
+        exec go run github.com/omnibuf/omnibuf-go/cmd/conformance-runner@v0.2.17 php -d extension=ext/modules/omnibuf.so bin/conformance-php
     else
         echo "conformance-runner binary not found; set CONFORMANCE_RUNNER or install conformance-runner" >&2
         exit 1

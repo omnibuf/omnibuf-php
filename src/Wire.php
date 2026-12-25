@@ -598,6 +598,11 @@ final class Wire
         if (\count($replacements) > 1) {
             ksort($replacements, SORT_NUMERIC);
         }
+        foreach ($replacements as $fnum => $_) {
+            if ($fnum < 1 || $fnum > self::MAX_FIELD_NUMBER) {
+                throw new DecodeException("omnibuf: splice field number {$fnum} out of valid range");
+            }
+        }
         $emitted = [];
         $out = $prefix;
         $pos = 0;
@@ -607,6 +612,9 @@ final class Wire
             $fieldStart = $pos;
             [$fieldNum, $wt] = self::decodeTag($packet, $pos, $end);
             if ($fieldNum === 0) {
+                if ($wt !== WireType::SUB_MSG) {
+                    throw new DecodeException("omnibuf: Field #0 must be WireSubMsg, got {$wt}");
+                }
                 $budget ??= new ElementBudget(self::DEFAULT_MAX_ELEMENTS);
                 [$bStart, $bEnd] = self::readLenRange($packet, $pos, $end, 0);
                 SchemaMeta::decodeRange($packet, $bStart, $bEnd, 1, self::MAX_NESTING_DEPTH, self::DEFAULT_MAX_ELEMENTS, $budget);

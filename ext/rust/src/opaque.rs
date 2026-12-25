@@ -6,8 +6,8 @@ use ext_php_rs::prelude::*;
 use ext_php_rs::types::{ZendHashTable, ZendStr};
 use omnibuf_core::field0::validate_field0;
 use omnibuf_core::wire::{
-    WIRE_BOOL_FALSE, WIRE_BOOL_TRUE, WIRE_STRING, WIRE_SUB_MSG, WIRE_UINT, decode_varint,
-    read_tag_at, skip_value_opt, validate_message,
+    MAX_FIELD_NUMBER, WIRE_BOOL_FALSE, WIRE_BOOL_TRUE, WIRE_STRING, WIRE_SUB_MSG, WIRE_UINT,
+    decode_varint, read_tag_at, skip_value_opt, validate_message,
 };
 
 use crate::decode_exception;
@@ -35,7 +35,7 @@ fn locate_last_inner(
     target_field: i64,
     expected_wt: i64,
 ) -> PhpResult<Option<(usize, usize, u8)>> {
-    if target_field <= 0 {
+    if target_field <= 0 || target_field > MAX_FIELD_NUMBER as i64 {
         return Ok(None);
     }
     let (s, e) = check_slice(raw, start, end)?;
@@ -50,6 +50,14 @@ fn locate_last_inner(
         let Some((field_num, wt, next)) = read_tag_at(slice, pos) else {
             return Err(decode_exception("omnibuf: malformed tag in opaque scan"));
         };
+        if field_num == 0 {
+            if wt != WIRE_SUB_MSG {
+                return Err(decode_exception("omnibuf: Field #0 must be WireSubMsg"));
+            }
+            pos = validate_field0(slice, next, 0)
+                .map_err(|_| decode_exception("omnibuf: malformed Field #0 in opaque scan"))?;
+            continue;
+        }
         let Some(val_end) = skip_value_opt(slice, next, wt) else {
             return Err(decode_exception("omnibuf: malformed field in opaque scan"));
         };
@@ -104,8 +112,7 @@ pub fn get_string(raw: &[u8], start: i64, end: i64, target_field: i64) -> PhpRes
 }
 
 pub fn get_uint64(raw: &[u8], start: i64, end: i64, target_field: i64) -> PhpResult<i64> {
-    let Some((vs, ve, _)) =
-        locate_last_inner(raw, start, end, target_field, i64::from(WIRE_UINT))?
+    let Some((vs, ve, _)) = locate_last_inner(raw, start, end, target_field, i64::from(WIRE_UINT))?
     else {
         return Ok(0);
     };
@@ -120,7 +127,7 @@ pub fn get_submsg_slice(
     end: i64,
     target_field: i64,
 ) -> PhpResult<Option<ZBox<ZendStr>>> {
-    if target_field <= 0 {
+    if target_field <= 0 || target_field > MAX_FIELD_NUMBER as i64 {
         return Ok(None);
     }
     let (s, e) = check_slice(raw, start, end)?;
@@ -135,6 +142,14 @@ pub fn get_submsg_slice(
         let Some((field_num, wt, next)) = read_tag_at(slice, pos) else {
             return Err(decode_exception("omnibuf: malformed tag in opaque scan"));
         };
+        if field_num == 0 {
+            if wt != WIRE_SUB_MSG {
+                return Err(decode_exception("omnibuf: Field #0 must be WireSubMsg"));
+            }
+            pos = validate_field0(slice, next, 0)
+                .map_err(|_| decode_exception("omnibuf: malformed Field #0 in opaque scan"))?;
+            continue;
+        }
         let Some(val_end) = skip_value_opt(slice, next, wt) else {
             return Err(decode_exception("omnibuf: malformed field in opaque scan"));
         };
@@ -210,7 +225,13 @@ pub fn splice(prefix: &[u8], raw: &[u8], dirty: &ZendHashTable) -> PhpResult<ZBo
                         .checked_add(b.len())
                         .ok_or_else(|| decode_exception("omnibuf: splice output size overflow"))?;
                 }
-                let entry = (i as u64, bytes);
+                let field_num = i as u64;
+                if field_num == 0 || field_num > MAX_FIELD_NUMBER {
+                    return Err(decode_exception(
+                        "omnibuf: splice field number out of valid range (1..=536870911)",
+                    ));
+                }
+                let entry = (field_num, bytes);
                 if let Some(ref mut vec) = heap_patches {
                     vec.push(entry);
                 } else if stack_len < stack_patches.len() {
@@ -236,6 +257,11 @@ pub fn splice(prefix: &[u8], raw: &[u8], dirty: &ZendHashTable) -> PhpResult<ZBo
                     ));
                 }
                 let field_num = bucket.h;
+                if field_num == 0 || field_num > MAX_FIELD_NUMBER {
+                    return Err(decode_exception(
+                        "omnibuf: splice field number out of valid range (1..=536870911)",
+                    ));
+                }
                 let bytes = extract_patch_bytes(&bucket.val);
                 if let Some(b) = bytes {
                     extra_bytes = extra_bytes
@@ -318,6 +344,11 @@ pub fn splice(prefix: &[u8], raw: &[u8], dirty: &ZendHashTable) -> PhpResult<ZBo
                 ));
             };
             let end = if field_num == 0 {
+                if wt != WIRE_SUB_MSG {
+                    return Err(decode_exception(
+                        "omnibuf: splice failed on malformed Field #0 wire type",
+                    ));
+                }
                 validate_field0(raw, next, 0)
                     .map_err(|_| decode_exception("omnibuf: splice failed on malformed packet"))?
             } else {
@@ -341,9 +372,7 @@ pub fn splice(prefix: &[u8], raw: &[u8], dirty: &ZendHashTable) -> PhpResult<ZBo
                         prev
                     }
                 };
-                if !already
-                    && let Some(pbytes) = patches[idx].1
-                {
+                if !already && let Some(pbytes) = patches[idx].1 {
                     out.extend_from_slice(pbytes);
                 }
                 span_start = end;
@@ -360,9 +389,7 @@ pub fn splice(prefix: &[u8], raw: &[u8], dirty: &ZendHashTable) -> PhpResult<ZBo
                 Some(ref v) => v[i],
                 None => (emitted_mask & (1u64 << i)) != 0,
             };
-            if !was_emitted
-                && let Some(pbytes) = patch_bytes
-            {
+            if !was_emitted && let Some(pbytes) = patch_bytes {
                 out.extend_from_slice(pbytes);
             }
         }

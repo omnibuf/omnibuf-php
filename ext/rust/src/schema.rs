@@ -285,11 +285,12 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
         let (prop_name_ptr, prop_offset) = resolve_property_info(ce, &prop)?;
 
         let (tag_bytes, tag_len) = precompute_tag(number, kind.wire_type());
-        let (bool_true_tag_bytes, bool_true_tag_len) = if matches!(kind, FieldKind::Scalar(ScalarKind::Bool)) {
-            precompute_tag(number, WIRE_BOOL_TRUE)
-        } else {
-            ([0u8; 9], 0)
-        };
+        let (bool_true_tag_bytes, bool_true_tag_len) =
+            if matches!(kind, FieldKind::Scalar(ScalarKind::Bool)) {
+                precompute_tag(number, WIRE_BOOL_TRUE)
+            } else {
+                ([0u8; 9], 0)
+            };
         let idx = fields.len();
         if (number as usize) < 64 {
             fast_lookup[number as usize] = idx as u16;

@@ -70,7 +70,7 @@ pub fn omnibuf_native_decode(
     decode::decode_with_schema(
         schema_id,
         raw.as_ref(),
-        max_depth.unwrap_or(64),
+        max_depth.unwrap_or(32),
         max_elements.unwrap_or(1_000_000),
     )
 }
@@ -128,7 +128,10 @@ pub fn omnibuf_native_opaque_splice(
 
 #[php_function]
 pub fn omnibuf_native_decode_blind_json(raw: BinarySlice<'_, u8>) -> PhpResult<String> {
-    decode_blind_json(raw.as_ref()).map_err(|_| decode_exception("omnibuf: blind decode error"))
+    decode_blind_json(raw.as_ref()).map_err(|err| match err {
+        omnibuf_core::Error::Serialize(msg) => encode_exception(&msg),
+        other => decode_exception(&other.to_string()),
+    })
 }
 
 #[php_module]

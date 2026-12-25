@@ -5,7 +5,7 @@ use ext_php_rs::prelude::*;
 use ext_php_rs::types::{ArrayKey, ZendHashTable, ZendObject, ZendStr, Zval};
 use omnibuf_core::field0::validate_field0;
 use omnibuf_core::wire::{
-    WIRE_BOOL_FALSE, WIRE_BOOL_TRUE, decode_varint, decode_zigzag, read_tag_at, skip_value_opt,
+    WIRE_BOOL_FALSE, WIRE_BOOL_TRUE, decode_varint, decode_zigzag, read_tag_at, validate_value,
 };
 
 use crate::decode_exception;
@@ -265,8 +265,8 @@ fn decode_into_object(
         }
 
         let Some(fidx) = schema.field_index(field_num) else {
-            pos = skip_value_opt(raw, pos, wt)
-                .ok_or_else(|| decode_exception("omnibuf: truncated unknown field"))?;
+            pos = validate_value(raw, pos, wt, depth)
+                .map_err(|_| decode_exception("omnibuf: malformed unknown field"))?;
             continue;
         };
 
@@ -279,15 +279,15 @@ fn decode_into_object(
                     .map_err(|_| decode_exception("omnibuf: failed to build bool zval"))?;
                 set_field_zval(obj, f, zval)?;
             } else {
-                pos = skip_value_opt(raw, pos, wt)
-                    .ok_or_else(|| decode_exception("omnibuf: truncated mismatched field"))?;
+                pos = validate_value(raw, pos, wt, depth)
+                    .map_err(|_| decode_exception("omnibuf: malformed mismatched field"))?;
             }
             continue;
         }
 
         if wt != f.kind.wire_type() {
-            pos = skip_value_opt(raw, pos, wt)
-                .ok_or_else(|| decode_exception("omnibuf: truncated mismatched field"))?;
+            pos = validate_value(raw, pos, wt, depth)
+                .map_err(|_| decode_exception("omnibuf: malformed mismatched field"))?;
             continue;
         }
 
@@ -315,6 +315,9 @@ fn decode_into_object(
                 }
             }
             FieldKind::Array(elem_kind) => {
+                if depth + 1 > limits.max_depth {
+                    return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+                }
                 let len = read_varint_at(raw, &mut pos)? as usize;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
                 if body.is_empty() {
@@ -338,7 +341,8 @@ fn decode_into_object(
                 };
 
                 for _ in 0..count {
-                    let item = read_elem_zval(body, &mut bpos, schemas, elem_kind, depth, limits)?;
+                    let item =
+                        read_elem_zval(body, &mut bpos, schemas, elem_kind, depth + 1, limits)?;
                     ht.push(item)
                         .map_err(|_| decode_exception("omnibuf: failed to append array item"))?;
                 }
@@ -351,6 +355,9 @@ fn decode_into_object(
                 set_field_zval(obj, f, zval)?;
             }
             FieldKind::Map { key, val: val_kind } => {
+                if depth + 1 > limits.max_depth {
+                    return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+                }
                 let len = read_varint_at(raw, &mut pos)? as usize;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
                 if body.len() < 2 {
@@ -374,7 +381,7 @@ fn decode_into_object(
 
                 for _ in 0..count {
                     let k = read_map_key(body, &mut bpos, key)?;
-                    let v = read_elem_zval(body, &mut bpos, schemas, val_kind, depth, limits)?;
+                    let v = read_elem_zval(body, &mut bpos, schemas, val_kind, depth + 1, limits)?;
                     ht.insert(k, v)
                         .map_err(|_| decode_exception("omnibuf: failed to insert map entry"))?;
                 }

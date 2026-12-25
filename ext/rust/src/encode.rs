@@ -58,7 +58,9 @@ impl<'a> RevBuf<'a> {
     fn grow(&mut self, n: usize) {
         let old_len = self.buf.len();
         let used = old_len - self.pos;
-        let needed = used.checked_add(n).expect("omnibuf: encode buffer overflow");
+        let needed = used
+            .checked_add(n)
+            .expect("omnibuf: encode buffer overflow");
         let new_len = needed.next_power_of_two().max(old_len.saturating_mul(2));
         self.buf.resize(new_len, 0);
         let new_pos = new_len - used;
@@ -395,6 +397,22 @@ impl MapKeyRef<'_> {
                 .ok_or_else(|| encode_exception("omnibuf: invalid integer map key")),
         }
     }
+
+    #[inline]
+    fn as_u64(self) -> PhpResult<u64> {
+        match self {
+            Self::Long(n) => Ok(n as u64),
+            Self::ZendStr(zs) => zs
+                .as_str()
+                .ok()
+                .and_then(|st| {
+                    st.parse::<u64>()
+                        .ok()
+                        .or_else(|| st.parse::<i64>().ok().map(|v| v as u64))
+                })
+                .ok_or_else(|| encode_exception("omnibuf: invalid unsigned integer map key")),
+        }
+    }
 }
 
 fn write_map_key_rev(rev: &mut RevBuf<'_>, kind: ScalarKind, key: MapKeyRef<'_>) -> PhpResult<()> {
@@ -425,15 +443,15 @@ fn write_map_key_rev(rev: &mut RevBuf<'_>, kind: ScalarKind, key: MapKeyRef<'_>)
             };
             rev.write_u8(u8::from(b));
         }
+        ScalarKind::Uint32 => rev.write_varint(key.as_u64()? & 0xFFFF_FFFF),
+        ScalarKind::Uint64 => rev.write_varint(key.as_u64()?),
+        ScalarKind::Fixed32 => rev.write_u32_le(key.as_u64()? as u32),
+        ScalarKind::Fixed64 => rev.write_u64_le(key.as_u64()?),
         _ => {
             let n = key.as_i64()?;
             match kind {
-                ScalarKind::Uint32 => rev.write_varint((n as u64) & 0xFFFF_FFFF),
-                ScalarKind::Uint64 => rev.write_varint(n as u64),
                 ScalarKind::Sint32 => rev.write_varint(encode_zigzag(i64::from(n as i32))),
                 ScalarKind::Sint64 => rev.write_varint(encode_zigzag(n)),
-                ScalarKind::Fixed32 => rev.write_u32_le(n as u32),
-                ScalarKind::Fixed64 => rev.write_u64_le(n as u64),
                 ScalarKind::Sfixed32 => rev.write_u32_le((n as i32) as u32),
                 ScalarKind::Sfixed64 => rev.write_u64_le(n as u64),
                 _ => unreachable!(),
@@ -599,11 +617,11 @@ fn encode_map_rev(
                         na.to_string().as_bytes().cmp(nb.to_string().as_bytes())
                     }
                 }),
-                ScalarKind::Uint32
-                | ScalarKind::Uint64
-                | ScalarKind::Fixed32
-                | ScalarKind::Fixed64 => {
-                    entries.sort_by_key(|(k, _)| k.as_i64().unwrap_or(0) as u64);
+                ScalarKind::Uint32 | ScalarKind::Fixed32 => {
+                    entries.sort_by_key(|(k, _)| k.as_u64().unwrap_or(0) & 0xFFFF_FFFF);
+                }
+                ScalarKind::Uint64 | ScalarKind::Fixed64 => {
+                    entries.sort_by_key(|(k, _)| k.as_u64().unwrap_or(0));
                 }
                 _ => {
                     entries.sort_by_key(|(k, _)| k.as_i64().unwrap_or(0));
@@ -699,8 +717,11 @@ fn encode_object_rev(
                 if count == 0 && f.omit_empty {
                     continue;
                 }
+                if depth + 1 > MAX_NESTING_DEPTH {
+                    return Err(encode_exception("omnibuf: nesting depth limit exceeded"));
+                }
                 let end_written = rev.written();
-                encode_array_rev(rev, schemas, ht, count, elem_kind, deterministic, depth)?;
+                encode_array_rev(rev, schemas, ht, count, elem_kind, deterministic, depth + 1)?;
                 let body_len = rev.written() - end_written;
                 rev.write_container_len(body_len);
                 rev.write_tag(&f.tag_bytes, f.tag_len);
@@ -714,8 +735,20 @@ fn encode_object_rev(
                 if count == 0 && f.omit_empty {
                     continue;
                 }
+                if depth + 1 > MAX_NESTING_DEPTH {
+                    return Err(encode_exception("omnibuf: nesting depth limit exceeded"));
+                }
                 let end_written = rev.written();
-                encode_map_rev(rev, schemas, ht, count, key, val_kind, deterministic, depth)?;
+                encode_map_rev(
+                    rev,
+                    schemas,
+                    ht,
+                    count,
+                    key,
+                    val_kind,
+                    deterministic,
+                    depth + 1,
+                )?;
                 let body_len = rev.written() - end_written;
                 rev.write_container_len(body_len);
                 rev.write_tag(&f.tag_bytes, f.tag_len);

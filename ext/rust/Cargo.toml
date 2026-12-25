@@ -1,6 +1,6 @@
 [package]
 name = "omnibuf"
-version = "0.1.9"
+version = "0.1.13"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 ext-php-rs = "=0.17.4"
-omnibuf_core = { package = "omnibuf", version = "0.1.15", default-features = false }
+omnibuf_core = { package = "omnibuf", version = "0.1.16", default-features = false }
 
 [profile.release]
 opt-level = 3
