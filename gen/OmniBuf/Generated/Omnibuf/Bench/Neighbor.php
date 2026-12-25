@@ -36,6 +36,26 @@ final class Neighbor implements GeneratedMessage
         if ($established !== null) { $this->established = $established; }
     }
 
+    public function getPeerAsn(): int
+    {
+        return $this->peerAsn;
+    }
+
+    public function getRouter(): string
+    {
+        return $this->router;
+    }
+
+    public function getLatencyUs(): int
+    {
+        return $this->latencyUs;
+    }
+
+    public function getEstablished(): bool
+    {
+        return $this->established;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

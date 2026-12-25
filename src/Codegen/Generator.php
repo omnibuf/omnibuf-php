@@ -25,11 +25,15 @@ final class Generator
     /** @var array<string, array{phpClass: string, fullName: string, isMapEntry: bool, keyField: ?FieldDescriptorProto, valField: ?FieldDescriptorProto, descriptor: DescriptorProto}> */
     private array $messages = [];
 
+    /** @var array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> */
+    private array $enumIndex = [];
+
     private string $namespacePrefix = '';
 
     public function run(string $rawRequest): string
     {
         $this->messages = [];
+        $this->enumIndex = [];
         $this->namespacePrefix = '';
 
         try {
@@ -40,6 +44,7 @@ final class Generator
                 $this->indexFile($file);
             }
             $enumIndex = EditionResolver::indexEnums($protoFiles);
+            $this->enumIndex = $enumIndex;
 
             $generateSet = array_flip($filesToGenerate);
             $outFiles = [];
@@ -190,6 +195,7 @@ final class Generator
      *         isMessage: bool,
      *         isMap: bool,
      *         isRepeated: bool,
+     *         defaultLiteral: string,
      *     }>,
      *     oneofs: array<int, array{
      *         index: int,
@@ -224,6 +230,9 @@ final class Generator
             $realOneofIndex = $f->hasOneofIndex() && !$f->getProto3Optional() ? (int) $f->getOneofIndex() : null;
             $explicitPresence = !$isMap && !$isRepeated && !$isMessage
                 && EditionResolver::fieldHasExplicitPresence($f, $fieldFeatures);
+            $defaultLiteral = !$isMap && !$isRepeated && !$isMessage
+                ? $this->formatDefaultPhpLiteral(EditionResolver::resolveFieldDefault($f, $this->enumIndex))
+                : 'null';
 
             $fieldInfo[$num] = [
                 'field' => $f,
@@ -233,6 +242,7 @@ final class Generator
                 'isMessage' => $isMessage,
                 'isMap' => $isMap,
                 'isRepeated' => $isRepeated,
+                'defaultLiteral' => $defaultLiteral,
             ];
 
             if ($realOneofIndex !== null) {
@@ -392,6 +402,64 @@ final class Generator
                 $lines[] = '        return $this;';
                 $lines[] = '    }';
                 $lines[] = '';
+            }
+        }
+
+        // Presence checks and default-resolving getters
+        $reservedMethods = [
+            'marshalomnibuf' => true,
+            'marshalto' => true,
+            'unmarshalomnibuf' => true,
+            'nativeschemaid' => true,
+            'unmarshalinto' => true,
+            'decodefrom' => true,
+            'schemameta' => true,
+        ];
+        foreach ($oneofs as $oneof) {
+            $reservedMethods[strtolower("get{$oneof['pascal']}Case")] = true;
+            $reservedMethods[strtolower("clear{$oneof['pascal']}")] = true;
+            foreach ($oneof['fields'] as $of) {
+                $reservedMethods[strtolower('set' . $this->pascalCase((string) $of->getName()))] = true;
+            }
+        }
+
+        foreach ($fields as $f) {
+            $num = (int) $f->getNumber();
+            $info = $fieldInfo[$num];
+            $prop = $this->camelCase((string) $f->getName());
+            $pascal = $this->pascalCase((string) $f->getName());
+            [$phpType, , $doc] = $this->phpPropSpec($f, $info['explicitPresence'], $msgFeatures->isEditions);
+
+            if ($info['explicitPresence'] || $info['isMessage']) {
+                $hasName = "has{$pascal}";
+                if (!isset($reservedMethods[strtolower($hasName)])) {
+                    $lines[] = "    public function {$hasName}(): bool";
+                    $lines[] = '    {';
+                    $lines[] = "        return \$this->{$prop} !== null;";
+                    $lines[] = '    }';
+                    $lines[] = '';
+                }
+            }
+
+            $getName = "get{$pascal}";
+            if (!isset($reservedMethods[strtolower($getName)])) {
+                if ($info['explicitPresence']) {
+                    $scalarType = $this->scalarPhpType((int) $f->getType());
+                    $lines[] = "    public function {$getName}(): {$scalarType}";
+                    $lines[] = '    {';
+                    $lines[] = "        return \$this->{$prop} ?? {$info['defaultLiteral']};";
+                    $lines[] = '    }';
+                    $lines[] = '';
+                } else {
+                    if ($doc !== null) {
+                        $lines[] = "    /** @return {$doc} */";
+                    }
+                    $lines[] = "    public function {$getName}(): {$phpType}";
+                    $lines[] = '    {';
+                    $lines[] = "        return \$this->{$prop};";
+                    $lines[] = '    }';
+                    $lines[] = '';
+                }
             }
         }
 
@@ -648,7 +716,15 @@ final class Generator
             $num = (int) $f->getNumber();
             $info = $fieldInfo[$num];
             $oneofGroup = $info['realOneofIndex'] !== null ? $oneofs[$info['realOneofIndex']] : null;
-            $this->emitOpaqueAccessors($f, $info['explicitPresence'], $info['isMessage'], $oneofGroup, $msgFeatures->isEditions, $lines);
+            $this->emitOpaqueAccessors(
+                $f,
+                $info['explicitPresence'],
+                $info['isMessage'],
+                $info['defaultLiteral'],
+                $oneofGroup,
+                $msgFeatures->isEditions,
+                $lines,
+            );
         }
 
         $lines[] = '}';
@@ -948,6 +1024,7 @@ final class Generator
         FieldDescriptorProto $f,
         bool $explicitPresence,
         bool $isMessage,
+        string $defaultLiteral,
         ?array $oneofGroup,
         bool $isEditions,
         array &$lines,
@@ -956,15 +1033,39 @@ final class Generator
         $pascal = $this->pascalCase((string) $f->getName());
         $type = (int) $f->getType();
         [$phpType, , $doc] = $this->phpPropSpec($f, $explicitPresence, $isEditions);
+        $getterReturnType = $explicitPresence ? $this->scalarPhpType($type) : $phpType;
+
+        // Presence check for explicit-presence scalars/enums and singular messages
+        if ($explicitPresence || ($isMessage && !$this->isMapField($f) && (int) $f->getLabel() !== Label::LABEL_REPEATED)) {
+            $lines[] = "    public function has{$pascal}(): bool";
+            $lines[] = '    {';
+            $lines[] = "        if (\\array_key_exists({$num}, \$this->dirtyValues)) {";
+            $lines[] = "            return \$this->dirtyValues[{$num}] !== null;";
+            $lines[] = '        }';
+            if ($oneofGroup !== null) {
+                $membersLit = $this->formatIntMapLiteral($oneofGroup['wireTypes']);
+                $lines[] = "        \$hit = Opaque::locateLastOneof(\$this->raw, 0, \\strlen(\$this->raw), {$membersLit});";
+                $lines[] = "        return \$hit !== null && \$hit[0] === {$num};";
+            } else {
+                $wt = $isMessage ? WireType::SUB_MSG : $this->protoTypeToWireType($type);
+                $lines[] = "        return Opaque::locateLast(\$this->raw, 0, \\strlen(\$this->raw), {$num}, {$wt}) !== null;";
+            }
+            $lines[] = '    }';
+            $lines[] = '';
+        }
 
         // Getter
         if ($doc !== null) {
             $lines[] = "    /** @return {$doc} */";
         }
-        $lines[] = "    public function get{$pascal}(): {$phpType}";
+        $lines[] = "    public function get{$pascal}(): {$getterReturnType}";
         $lines[] = '    {';
         $lines[] = "        if (\\array_key_exists({$num}, \$this->dirtyValues)) {";
-        $lines[] = "            return \$this->dirtyValues[{$num}];";
+        if ($explicitPresence) {
+            $lines[] = "            return \$this->dirtyValues[{$num}] ?? {$defaultLiteral};";
+        } else {
+            $lines[] = "            return \$this->dirtyValues[{$num}];";
+        }
         $lines[] = '        }';
 
         if ($this->isMapField($f)) {
@@ -1005,23 +1106,27 @@ final class Generator
         } elseif ($oneofGroup !== null) {
             $membersLit = $this->formatIntMapLiteral($oneofGroup['wireTypes']);
             $lines[] = "        \$hit = Opaque::locateLastOneof(\$this->raw, 0, \\strlen(\$this->raw), {$membersLit});";
-            $lines[] = "        if (\$hit === null || \$hit[0] !== {$num}) { return null; }";
             if ($isMessage) {
+                $lines[] = "        if (\$hit === null || \$hit[0] !== {$num}) { return null; }";
                 $subClass = $this->messages[(string) $f->getTypeName()]['phpClass'];
                 $lines[] = "        \$slice = Opaque::getSubMessageSlice(\$this->raw, \$hit[1], \\strlen(\$this->raw), {$num});";
                 $lines[] = '        if ($slice === null) { return null; }';
                 $lines[] = "        return {$subClass}::unmarshalOmnibuf(\$slice);";
             } else {
+                $lines[] = "        if (\$hit === null || \$hit[0] !== {$num}) { return {$defaultLiteral}; }";
                 $helper = $this->opaqueScalarHelper($type, true);
-                $lines[] = "        return Opaque::{$helper}(\$this->raw, \$hit[1], \\strlen(\$this->raw), {$num});";
+                $lines[] = "        return Opaque::{$helper}(\$this->raw, \$hit[1], \\strlen(\$this->raw), {$num}) ?? {$defaultLiteral};";
             }
         } elseif ($isMessage) {
             $subClass = $this->messages[(string) $f->getTypeName()]['phpClass'];
             $lines[] = "        \$slice = Opaque::getSubMessageSlice(\$this->raw, 0, \\strlen(\$this->raw), {$num});";
             $lines[] = '        if ($slice === null) { return null; }';
             $lines[] = "        return {$subClass}::unmarshalOmnibuf(\$slice);";
+        } elseif ($explicitPresence) {
+            $helper = $this->opaqueScalarHelper($type, true);
+            $lines[] = "        return Opaque::{$helper}(\$this->raw, 0, \\strlen(\$this->raw), {$num}) ?? {$defaultLiteral};";
         } else {
-            $helper = $this->opaqueScalarHelper($type, $explicitPresence);
+            $helper = $this->opaqueScalarHelper($type, false);
             $lines[] = "        return Opaque::{$helper}(\$this->raw, 0, \\strlen(\$this->raw), {$num});";
         }
         $lines[] = '    }';
@@ -1394,7 +1499,7 @@ final class Generator
 
     /**
      * @param list<FieldDescriptorProto> $fields
-     * @param array<int, array{field: FieldDescriptorProto, features: ResolvedFeatures, explicitPresence: bool, realOneofIndex: ?int, isMessage: bool, isMap: bool, isRepeated: bool}> $fieldInfo
+     * @param array<int, array{field: FieldDescriptorProto, features: ResolvedFeatures, explicitPresence: bool, realOneofIndex: ?int, isMessage: bool, isMap: bool, isRepeated: bool, defaultLiteral: string}> $fieldInfo
      * @param list<string> $lines
      */
     private function emitNativeSchemaMethod(
@@ -1523,6 +1628,36 @@ final class Generator
     private function camelCase(string $snake): string
     {
         return lcfirst($this->pascalCase($snake));
+    }
+
+    private function formatDefaultPhpLiteral(int|float|bool|string $val): string
+    {
+        if (\is_bool($val)) {
+            return $val ? 'true' : 'false';
+        }
+        if (\is_int($val)) {
+            return $val === \PHP_INT_MIN ? '\\PHP_INT_MIN' : (string) $val;
+        }
+        if (\is_float($val)) {
+            if (is_nan($val)) {
+                return '\\NAN';
+            }
+            if (is_infinite($val)) {
+                return $val > 0 ? '\\INF' : '-\\INF';
+            }
+            if ($val === 0.0) {
+                return pack('e', $val) === "\x00\x00\x00\x00\x00\x00\x00\x80" ? '-0.0' : '0.0';
+            }
+            $s = var_export($val, true);
+            if (!str_contains($s, '.') && !str_contains($s, 'E') && !str_contains($s, 'e')) {
+                $s .= '.0';
+            }
+            return $s;
+        }
+        if ($val === '') {
+            return "''";
+        }
+        return $this->phpStringLiteral($val);
     }
 
     private function phpStringLiteral(string $bytes): string

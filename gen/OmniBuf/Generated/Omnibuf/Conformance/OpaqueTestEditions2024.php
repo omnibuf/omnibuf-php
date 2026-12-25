@@ -64,12 +64,20 @@ final class OpaqueTestEditions2024
         $this->dirty[17] = '';
     }
 
-    public function getExplicitInt(): ?int
+    public function hasExplicitInt(): bool
     {
         if (\array_key_exists(1, $this->dirtyValues)) {
-            return $this->dirtyValues[1];
+            return $this->dirtyValues[1] !== null;
         }
-        return Opaque::getSint32OrNull($this->raw, 0, \strlen($this->raw), 1);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 1, 1) !== null;
+    }
+
+    public function getExplicitInt(): int
+    {
+        if (\array_key_exists(1, $this->dirtyValues)) {
+            return $this->dirtyValues[1] ?? 0;
+        }
+        return Opaque::getSint32OrNull($this->raw, 0, \strlen($this->raw), 1) ?? 0;
     }
 
     public function setExplicitInt(?int $value): void
@@ -82,12 +90,20 @@ final class OpaqueTestEditions2024
         $this->dirty[1] = "\x23" . Wire::encodeVarint(((($value << 32) >> 32) << 1) ^ ((($value << 32) >> 32) >> 63));
     }
 
-    public function getExplicitBool(): ?bool
+    public function hasExplicitBool(): bool
     {
         if (\array_key_exists(2, $this->dirtyValues)) {
-            return $this->dirtyValues[2];
+            return $this->dirtyValues[2] !== null;
         }
-        return Opaque::getBoolOrNull($this->raw, 0, \strlen($this->raw), 2);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 2, 2) !== null;
+    }
+
+    public function getExplicitBool(): bool
+    {
+        if (\array_key_exists(2, $this->dirtyValues)) {
+            return $this->dirtyValues[2] ?? false;
+        }
+        return Opaque::getBoolOrNull($this->raw, 0, \strlen($this->raw), 2) ?? false;
     }
 
     public function setExplicitBool(?bool $value): void
@@ -96,12 +112,20 @@ final class OpaqueTestEditions2024
         $this->dirty[2] = $value !== null ? ($value ? "\x47" : "\x45") : '';
     }
 
-    public function getExplicitString(): ?string
+    public function hasExplicitString(): bool
     {
         if (\array_key_exists(3, $this->dirtyValues)) {
-            return $this->dirtyValues[3];
+            return $this->dirtyValues[3] !== null;
         }
-        return Opaque::getStringOrNull($this->raw, 0, \strlen($this->raw), 3);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 3, 10) !== null;
+    }
+
+    public function getExplicitString(): string
+    {
+        if (\array_key_exists(3, $this->dirtyValues)) {
+            return $this->dirtyValues[3] ?? '';
+        }
+        return Opaque::getStringOrNull($this->raw, 0, \strlen($this->raw), 3) ?? '';
     }
 
     public function setExplicitString(?string $value): void
@@ -114,12 +138,20 @@ final class OpaqueTestEditions2024
         $this->dirty[3] = "\x75" . Wire::encodeVarint(\strlen($value)) . $value;
     }
 
-    public function getExplicitBytes(): ?string
+    public function hasExplicitBytes(): bool
     {
         if (\array_key_exists(4, $this->dirtyValues)) {
-            return $this->dirtyValues[4];
+            return $this->dirtyValues[4] !== null;
         }
-        return Opaque::getBytesOrNull($this->raw, 0, \strlen($this->raw), 4);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 4, 11) !== null;
+    }
+
+    public function getExplicitBytes(): string
+    {
+        if (\array_key_exists(4, $this->dirtyValues)) {
+            return $this->dirtyValues[4] ?? '';
+        }
+        return Opaque::getBytesOrNull($this->raw, 0, \strlen($this->raw), 4) ?? '';
     }
 
     public function setExplicitBytes(?string $value): void
@@ -132,12 +164,20 @@ final class OpaqueTestEditions2024
         $this->dirty[4] = "\x97" . Wire::encodeVarint(\strlen($value)) . $value;
     }
 
-    public function getExplicitDouble(): ?float
+    public function hasExplicitDouble(): bool
     {
         if (\array_key_exists(5, $this->dirtyValues)) {
-            return $this->dirtyValues[5];
+            return $this->dirtyValues[5] !== null;
         }
-        return Opaque::getFloat64OrNull($this->raw, 0, \strlen($this->raw), 5);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 5, 9) !== null;
+    }
+
+    public function getExplicitDouble(): float
+    {
+        if (\array_key_exists(5, $this->dirtyValues)) {
+            return $this->dirtyValues[5] ?? 0.0;
+        }
+        return Opaque::getFloat64OrNull($this->raw, 0, \strlen($this->raw), 5) ?? 0.0;
     }
 
     public function setExplicitDouble(?float $value): void
@@ -150,12 +190,20 @@ final class OpaqueTestEditions2024
         $this->dirty[5] = "\xb3" . pack('e', $value);
     }
 
-    public function getStatus(): ?int
+    public function hasStatus(): bool
     {
         if (\array_key_exists(6, $this->dirtyValues)) {
-            return $this->dirtyValues[6];
+            return $this->dirtyValues[6] !== null;
         }
-        return Opaque::getSint32OrNull($this->raw, 0, \strlen($this->raw), 6);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 6, 1) !== null;
+    }
+
+    public function getStatus(): int
+    {
+        if (\array_key_exists(6, $this->dirtyValues)) {
+            return $this->dirtyValues[6] ?? 0;
+        }
+        return Opaque::getSint32OrNull($this->raw, 0, \strlen($this->raw), 6) ?? 0;
     }
 
     public function setStatus(?int $value): void
@@ -197,6 +245,14 @@ final class OpaqueTestEditions2024
         $this->dirty[8] = $value ? "\x0e\x02" : '';
     }
 
+    public function hasChild(): bool
+    {
+        if (\array_key_exists(9, $this->dirtyValues)) {
+            return $this->dirtyValues[9] !== null;
+        }
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 9, 12) !== null;
+    }
+
     public function getChild(): ?\OmniBuf\Generated\Omnibuf\Conformance\Editions2024Child
     {
         if (\array_key_exists(9, $this->dirtyValues)) {
@@ -228,6 +284,14 @@ final class OpaqueTestEditions2024
         } else {
             $this->dirty[9] = '';
         }
+    }
+
+    public function hasDelimitedChild(): bool
+    {
+        if (\array_key_exists(10, $this->dirtyValues)) {
+            return $this->dirtyValues[10] !== null;
+        }
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 10, 12) !== null;
     }
 
     public function getDelimitedChild(): ?\OmniBuf\Generated\Omnibuf\Conformance\Editions2024Child
@@ -393,14 +457,23 @@ final class OpaqueTestEditions2024
         $this->dirty[13] = $enc->finish();
     }
 
-    public function getChoiceInt(): ?int
+    public function hasChoiceInt(): bool
     {
         if (\array_key_exists(14, $this->dirtyValues)) {
-            return $this->dirtyValues[14];
+            return $this->dirtyValues[14] !== null;
         }
         $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
-        if ($hit === null || $hit[0] !== 14) { return null; }
-        return Opaque::getSint32OrNull($this->raw, $hit[1], \strlen($this->raw), 14);
+        return $hit !== null && $hit[0] === 14;
+    }
+
+    public function getChoiceInt(): int
+    {
+        if (\array_key_exists(14, $this->dirtyValues)) {
+            return $this->dirtyValues[14] ?? 0;
+        }
+        $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
+        if ($hit === null || $hit[0] !== 14) { return 0; }
+        return Opaque::getSint32OrNull($this->raw, $hit[1], \strlen($this->raw), 14) ?? 0;
     }
 
     public function setChoiceInt(?int $value): void
@@ -419,14 +492,23 @@ final class OpaqueTestEditions2024
         $this->dirty[14] = "\x86\x03" . Wire::encodeVarint(((($value << 32) >> 32) << 1) ^ ((($value << 32) >> 32) >> 63));
     }
 
-    public function getChoiceText(): ?string
+    public function hasChoiceText(): bool
     {
         if (\array_key_exists(15, $this->dirtyValues)) {
-            return $this->dirtyValues[15];
+            return $this->dirtyValues[15] !== null;
         }
         $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
-        if ($hit === null || $hit[0] !== 15) { return null; }
-        return Opaque::getStringOrNull($this->raw, $hit[1], \strlen($this->raw), 15);
+        return $hit !== null && $hit[0] === 15;
+    }
+
+    public function getChoiceText(): string
+    {
+        if (\array_key_exists(15, $this->dirtyValues)) {
+            return $this->dirtyValues[15] ?? '';
+        }
+        $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
+        if ($hit === null || $hit[0] !== 15) { return ''; }
+        return Opaque::getStringOrNull($this->raw, $hit[1], \strlen($this->raw), 15) ?? '';
     }
 
     public function setChoiceText(?string $value): void
@@ -445,14 +527,23 @@ final class OpaqueTestEditions2024
         $this->dirty[15] = "\xea\x03" . Wire::encodeVarint(\strlen($value)) . $value;
     }
 
-    public function getChoiceFlag(): ?bool
+    public function hasChoiceFlag(): bool
     {
         if (\array_key_exists(16, $this->dirtyValues)) {
-            return $this->dirtyValues[16];
+            return $this->dirtyValues[16] !== null;
         }
         $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
-        if ($hit === null || $hit[0] !== 16) { return null; }
-        return Opaque::getBoolOrNull($this->raw, $hit[1], \strlen($this->raw), 16);
+        return $hit !== null && $hit[0] === 16;
+    }
+
+    public function getChoiceFlag(): bool
+    {
+        if (\array_key_exists(16, $this->dirtyValues)) {
+            return $this->dirtyValues[16] ?? false;
+        }
+        $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
+        if ($hit === null || $hit[0] !== 16) { return false; }
+        return Opaque::getBoolOrNull($this->raw, $hit[1], \strlen($this->raw), 16) ?? false;
     }
 
     public function setChoiceFlag(?bool $value): void
@@ -465,6 +556,15 @@ final class OpaqueTestEditions2024
         $this->dirty[17] = '';
         $this->dirtyValues[16] = $value;
         $this->dirty[16] = $value !== null ? ($value ? "\x0e\x04" : "\x0a\x04") : '';
+    }
+
+    public function hasChoiceChild(): bool
+    {
+        if (\array_key_exists(17, $this->dirtyValues)) {
+            return $this->dirtyValues[17] !== null;
+        }
+        $hit = Opaque::locateLastOneof($this->raw, 0, \strlen($this->raw), [14 => 1, 15 => 10, 16 => 2, 17 => 12]);
+        return $hit !== null && $hit[0] === 17;
     }
 
     public function getChoiceChild(): ?\OmniBuf\Generated\Omnibuf\Conformance\Editions2024Child

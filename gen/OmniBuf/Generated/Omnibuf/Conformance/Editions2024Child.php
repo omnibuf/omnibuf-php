@@ -28,6 +28,26 @@ final class Editions2024Child implements GeneratedMessage
         if ($note !== null) { $this->note = $note; }
     }
 
+    public function hasId(): bool
+    {
+        return $this->id !== null;
+    }
+
+    public function getId(): int
+    {
+        return $this->id ?? 0;
+    }
+
+    public function hasNote(): bool
+    {
+        return $this->note !== null;
+    }
+
+    public function getNote(): string
+    {
+        return $this->note ?? '';
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

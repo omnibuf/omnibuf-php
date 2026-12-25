@@ -33,12 +33,20 @@ final class OpaqueEditions2023Child
         return Wire::spliceFields($prefix, $this->raw, $this->dirty);
     }
 
-    public function getId(): ?int
+    public function hasId(): bool
     {
         if (\array_key_exists(1, $this->dirtyValues)) {
-            return $this->dirtyValues[1];
+            return $this->dirtyValues[1] !== null;
         }
-        return Opaque::getSint32OrNull($this->raw, 0, \strlen($this->raw), 1);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 1, 1) !== null;
+    }
+
+    public function getId(): int
+    {
+        if (\array_key_exists(1, $this->dirtyValues)) {
+            return $this->dirtyValues[1] ?? 0;
+        }
+        return Opaque::getSint32OrNull($this->raw, 0, \strlen($this->raw), 1) ?? 0;
     }
 
     public function setId(?int $value): void
@@ -51,12 +59,20 @@ final class OpaqueEditions2023Child
         $this->dirty[1] = "\x23" . Wire::encodeVarint(((($value << 32) >> 32) << 1) ^ ((($value << 32) >> 32) >> 63));
     }
 
-    public function getNote(): ?string
+    public function hasNote(): bool
     {
         if (\array_key_exists(2, $this->dirtyValues)) {
-            return $this->dirtyValues[2];
+            return $this->dirtyValues[2] !== null;
         }
-        return Opaque::getStringOrNull($this->raw, 0, \strlen($this->raw), 2);
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 2, 10) !== null;
+    }
+
+    public function getNote(): string
+    {
+        if (\array_key_exists(2, $this->dirtyValues)) {
+            return $this->dirtyValues[2] ?? '';
+        }
+        return Opaque::getStringOrNull($this->raw, 0, \strlen($this->raw), 2) ?? '';
     }
 
     public function setNote(?string $value): void

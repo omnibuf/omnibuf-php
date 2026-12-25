@@ -133,6 +133,14 @@ final class OpaqueTestAllTypes
         $this->dirty[7] = $value !== '' ? "\xf7" . Wire::encodeVarint(\strlen($value)) . $value : '';
     }
 
+    public function hasF8SubMsg(): bool
+    {
+        if (\array_key_exists(8, $this->dirtyValues)) {
+            return $this->dirtyValues[8] !== null;
+        }
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 8, 12) !== null;
+    }
+
     public function getF8SubMsg(): ?\OmniBuf\Generated\Omnibuf\Conformance\AllTypesSubMsg
     {
         if (\array_key_exists(8, $this->dirtyValues)) {

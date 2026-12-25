@@ -134,8 +134,10 @@ function editionsChildMatches(
     }
     return $got->id === $want->id
         && $got->note === $want->note
-        && $opaque->getId() === $want->id
-        && $opaque->getNote() === $want->note;
+        && $opaque->hasId() === $want->hasId()
+        && $opaque->getId() === $want->getId()
+        && $opaque->hasNote() === $want->hasNote()
+        && $opaque->getNote() === $want->getNote();
 }
 
 function handleEditionsPlugin(
@@ -152,29 +154,38 @@ function handleEditionsPlugin(
     }
 
     try {
-        $opDouble = $op->getExplicitDouble();
-        $wantDouble = $msg->explicitDouble;
-        $doubleMatch = ($opDouble === null && $wantDouble === null)
-            || ($opDouble !== null && $wantDouble !== null && pack('e', $opDouble) === pack('e', $wantDouble));
+        $doubleMatch = $op->hasExplicitDouble() === $msg->hasExplicitDouble()
+            && pack('e', $op->getExplicitDouble()) === pack('e', $msg->getExplicitDouble());
 
         if (
-            $op->getExplicitInt() !== $msg->explicitInt
-            || $op->getExplicitBool() !== $msg->explicitBool
-            || $op->getExplicitString() !== $msg->explicitString
-            || $op->getExplicitBytes() !== $msg->explicitBytes
+            $op->hasExplicitInt() !== $msg->hasExplicitInt()
+            || $op->getExplicitInt() !== $msg->getExplicitInt()
+            || $op->hasExplicitBool() !== $msg->hasExplicitBool()
+            || $op->getExplicitBool() !== $msg->getExplicitBool()
+            || $op->hasExplicitString() !== $msg->hasExplicitString()
+            || $op->getExplicitString() !== $msg->getExplicitString()
+            || $op->hasExplicitBytes() !== $msg->hasExplicitBytes()
+            || $op->getExplicitBytes() !== $msg->getExplicitBytes()
             || !$doubleMatch
-            || $op->getStatus() !== $msg->status
+            || $op->hasStatus() !== $msg->hasStatus()
+            || $op->getStatus() !== $msg->getStatus()
             || $op->getImplicitCount() !== $msg->implicitCount
             || $op->getImplicitFlag() !== $msg->implicitFlag
+            || $op->hasChild() !== $msg->hasChild()
             || !editionsChildMatches($msg->child, $op->getChild(), $op->opaqueChild())
+            || $op->hasDelimitedChild() !== $msg->hasDelimitedChild()
             || !editionsChildMatches($msg->delimitedChild, $op->getDelimitedChild(), $op->opaqueDelimitedChild())
             || $op->getPackedVals() !== $msg->packedVals
             || $op->getExpandedVals() !== $msg->expandedVals
             || $op->getScores() !== $msg->scores
             || $op->getChoiceCase() !== $msg->getChoiceCase()
-            || $op->getChoiceInt() !== $msg->choiceInt
-            || $op->getChoiceText() !== $msg->choiceText
-            || $op->getChoiceFlag() !== $msg->choiceFlag
+            || $op->hasChoiceInt() !== $msg->hasChoiceInt()
+            || $op->getChoiceInt() !== $msg->getChoiceInt()
+            || $op->hasChoiceText() !== $msg->hasChoiceText()
+            || $op->getChoiceText() !== $msg->getChoiceText()
+            || $op->hasChoiceFlag() !== $msg->hasChoiceFlag()
+            || $op->getChoiceFlag() !== $msg->getChoiceFlag()
+            || $op->hasChoiceChild() !== $msg->hasChoiceChild()
             || !editionsChildMatches($msg->choiceChild, $op->getChoiceChild(), $op->opaqueChoiceChild())
         ) {
             $resp->parseError = "opaque {$req->messageType} getter mismatch with decoded struct";

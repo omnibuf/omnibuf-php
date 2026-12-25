@@ -34,6 +34,23 @@ final class SchemaMeta implements GeneratedMessage
         if ($children !== null) { $this->children = $children; }
     }
 
+    public function getTypeName(): string
+    {
+        return $this->typeName;
+    }
+
+    /** @return array<int, string> */
+    public function getFields(): array
+    {
+        return $this->fields;
+    }
+
+    /** @return array<int, \OmniBuf\Generated\Omnibuf\V1\SchemaMeta> */
+    public function getChildren(): array
+    {
+        return $this->children;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

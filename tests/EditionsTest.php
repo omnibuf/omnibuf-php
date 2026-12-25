@@ -48,16 +48,16 @@ final class EditionsTest extends TestCase
 
         // Compile Editions 2023, 2024, and 2026 schemas with both protoc-gen-omnibuf-php and protoc --php_out
         self::runProtoc(
-            ['ed2023.proto', 'ed2024.proto', 'ed2026.proto'],
+            ['ed2023.proto', 'ed2024.proto', 'ed2026.proto', 'ed_defaults.proto'],
             true,
             true,
             'EditionsGen',
         );
 
-        // Compile DELIMITED + option-extension Edition 2023 schema with protoc-gen-omnibuf-php
-        // (protoc --php_out does not support group/DELIMITED fields)
+        // Compile DELIMITED + option-extension + CLOSED enum schemas with protoc-gen-omnibuf-php
+        // (protoc --php_out does not support group/DELIMITED fields or enum_type = CLOSED)
         self::runProtoc(
-            ['ed2023_delim.proto'],
+            ['ed2023_delim.proto', 'dep_closed_ed.proto', 'dep_closed_p2.proto', 'ed_closed.proto'],
             true,
             false,
             'EditionsGen',
@@ -65,11 +65,15 @@ final class EditionsTest extends TestCase
 
         // Compile negative Editions schemas accepted by protoc --php_out to verify ProtobufCodec rejection
         self::runProtoc(
-            ['bad_utf8_scalar.proto', 'bad_utf8_map.proto', 'bad_default.proto'],
+            ['bad_utf8_scalar.proto', 'bad_utf8_map.proto'],
             false,
             true,
             '',
         );
+
+        // Build a real Tier 2 Google\Protobuf\Internal\Message fixture backed by protoc --descriptor_set_out
+        // for CLOSED enums (since protoc --php_out refuses closed enums, while DescriptorPool accepts them).
+        self::generateTier2ClosedEnumFixture();
 
         self::loadPhpDirectory(self::$tmpDir . '/gen');
         self::loadPhpDirectory(self::$tmpDir . '/php');
@@ -397,30 +401,41 @@ final class EditionsTest extends TestCase
         $childCls = 'EditionsGen\\Ed23\\Child';
         $opaqueCls = 'EditionsGen\\Ed23\\OpaqueSample2023';
 
-        // 1. Reading absent (null) vs present-zero on Opaque view
+        // 1. Reading absent (has*() === false, getter resolves default) vs present-zero on Opaque view
         $opEmpty = self::make($opaqueCls, '');
-        self::assertNull($opEmpty->getExpInt());
-        self::assertNull($opEmpty->getExpBool());
-        self::assertNull($opEmpty->getExpStr());
-        self::assertNull($opEmpty->getExpEnum());
+        self::assertFalse($opEmpty->hasExpInt());
+        self::assertSame(0, $opEmpty->getExpInt());
+        self::assertFalse($opEmpty->hasExpBool());
+        self::assertFalse($opEmpty->getExpBool());
+        self::assertFalse($opEmpty->hasExpStr());
+        self::assertSame('', $opEmpty->getExpStr());
+        self::assertFalse($opEmpty->hasExpEnum());
+        self::assertSame(0, $opEmpty->getExpEnum());
         self::assertSame(0, $opEmpty->getImpInt());
         self::assertSame(0, $opEmpty->getChoiceCase());
-        self::assertNull($opEmpty->getOneofInt());
+        self::assertFalse($opEmpty->hasOneofInt());
+        self::assertSame(0, $opEmpty->getOneofInt());
 
-        // Mismatched wire type on explicit-presence scalar must return null (not treated as present)
+        // Mismatched wire type on explicit-presence scalar must be treated as absent (has*() === false)
         $badTypeEnc = new Encoder();
         $badTypeEnc->writeStringField(1, 'not-an-int');
         $badTypeEnc->writeUint32Field(4, 1);
         $opMismatch = self::make($opaqueCls, $badTypeEnc->finish());
-        self::assertNull($opMismatch->getExpInt());
-        self::assertNull($opMismatch->getExpBool());
+        self::assertFalse($opMismatch->hasExpInt());
+        self::assertSame(0, $opMismatch->getExpInt());
+        self::assertFalse($opMismatch->hasExpBool());
+        self::assertFalse($opMismatch->getExpBool());
 
-        // Present zeros return 0 / false / '' (NOT null)
+        // Present zeros return has*() === true and 0 / false / ''
         $zeros = self::make($genCls, expInt: 0, expBool: false, expStr: '', expEnum: 0);
         $opZeros = self::make($opaqueCls, self::asGen($zeros)->marshalOmnibuf(true));
+        self::assertTrue($opZeros->hasExpInt());
         self::assertSame(0, $opZeros->getExpInt());
+        self::assertTrue($opZeros->hasExpBool());
         self::assertFalse($opZeros->getExpBool());
+        self::assertTrue($opZeros->hasExpStr());
         self::assertSame('', $opZeros->getExpStr());
+        self::assertTrue($opZeros->hasExpEnum());
         self::assertSame(0, $opZeros->getExpEnum());
 
         // 2. Mutating absent -> explicit zero/false/empty writes fields on splice
@@ -440,9 +455,12 @@ final class EditionsTest extends TestCase
         $opDel->setExpInt(null);
         $opDel->setExpBool(null);
         $opDel->setExpStr(null);
-        self::assertNull($opDel->getExpInt());
-        self::assertNull($opDel->getExpBool());
-        self::assertNull($opDel->getExpStr());
+        self::assertFalse($opDel->hasExpInt());
+        self::assertSame(0, $opDel->getExpInt());
+        self::assertFalse($opDel->hasExpBool());
+        self::assertFalse($opDel->getExpBool());
+        self::assertFalse($opDel->hasExpStr());
+        self::assertSame('', $opDel->getExpStr());
         self::assertSame('', $opDel->marshal());
 
         // 4. Opaque oneof: last-winning sibling on wire + switching branches clears sibling
@@ -451,7 +469,9 @@ final class EditionsTest extends TestCase
         $enc->writeStringField(22, '');
         $opOneof = self::make($opaqueCls, $enc->finish());
         self::assertSame(22, $opOneof->getChoiceCase());
-        self::assertNull($opOneof->getOneofInt());
+        self::assertFalse($opOneof->hasOneofInt());
+        self::assertSame(0, $opOneof->getOneofInt());
+        self::assertTrue($opOneof->hasOneofStr());
         self::assertSame('', $opOneof->getOneofStr());
 
         // Interleaved submessage on Opaque view
@@ -469,18 +489,23 @@ final class EditionsTest extends TestCase
         $enc2->endContainer();
         $opInter = self::make($opaqueCls, $enc2->finish());
         self::assertSame(23, $opInter->getChoiceCase());
+        self::assertTrue($opInter->hasOneofChild());
         self::assertNotNull($opInter->getOneofChild());
         self::assertSame(2, $opInter->getOneofChild()->id);
         self::assertNull($opInter->getOneofChild()->note);
         self::assertNotNull($opInter->opaqueOneofChild());
+        self::assertTrue($opInter->opaqueOneofChild()->hasId());
         self::assertSame(2, $opInter->opaqueOneofChild()->getId());
-        self::assertNull($opInter->opaqueOneofChild()->getNote());
+        self::assertFalse($opInter->opaqueOneofChild()->hasNote());
+        self::assertSame('', $opInter->opaqueOneofChild()->getNote());
 
         // Switch branch on Opaque view from oneof_child -> oneof_bool(false)
         $opInter->setOneofBool(false);
         self::assertSame(21, $opInter->getChoiceCase());
+        self::assertFalse($opInter->hasOneofChild());
         self::assertNull($opInter->getOneofChild());
         self::assertNull($opInter->opaqueOneofChild());
+        self::assertTrue($opInter->hasOneofBool());
         self::assertFalse($opInter->getOneofBool());
         $splicedOneof = (string) $opInter->marshal();
         $rtOneof = self::unmarshalGen($genCls, $splicedOneof);
@@ -493,7 +518,8 @@ final class EditionsTest extends TestCase
         $opClear = self::make($opaqueCls, $splicedOneof);
         $opClear->clearChoice();
         self::assertSame(0, $opClear->getChoiceCase());
-        self::assertNull($opClear->getOneofBool());
+        self::assertFalse($opClear->hasOneofBool());
+        self::assertFalse($opClear->getOneofBool());
         self::assertSame('', $opClear->marshal());
     }
 
@@ -771,58 +797,6 @@ final class EditionsTest extends TestCase
         mkdir($negDir, 0o755, true);
 
         $cases = [
-            'closed_enum' => [
-                'files' => [
-                    'closed_enum.proto' => <<<'PROTO'
-edition = "2023";
-package neg.closed;
-enum BadClosed {
-  option features.enum_type = CLOSED;
-  BAD_CLOSED_ZERO = 0;
-}
-message M { BadClosed e = 1; }
-PROTO,
-                ],
-                'targets' => ['closed_enum.proto'],
-                'expect' => 'closed',
-            ],
-            'cross_file_closed_enum' => [
-                'files' => [
-                    'dep_closed.proto' => <<<'PROTO'
-edition = "2023";
-package neg.depclosed;
-enum DepClosed {
-  option features.enum_type = CLOSED;
-  DEP_CLOSED_ZERO = 0;
-}
-PROTO,
-                    'use_closed.proto' => <<<'PROTO'
-edition = "2023";
-package neg.useclosed;
-import "dep_closed.proto";
-message M { neg.depclosed.DepClosed e = 1; }
-PROTO,
-                ],
-                'targets' => ['use_closed.proto'],
-                'expect' => 'closed',
-            ],
-            'cross_file_proto2_enum' => [
-                'files' => [
-                    'dep_p2.proto' => <<<'PROTO'
-syntax = "proto2";
-package neg.depp2;
-enum P2Enum { P2_ZERO = 0; }
-PROTO,
-                    'use_p2_enum.proto' => <<<'PROTO'
-edition = "2023";
-package neg.usep2;
-import "dep_p2.proto";
-message M { neg.depp2.P2Enum e = 1; }
-PROTO,
-                ],
-                'targets' => ['use_p2_enum.proto'],
-                'expect' => 'closed',
-            ],
             'legacy_required' => [
                 'files' => [
                     'req.proto' => <<<'PROTO'
@@ -880,39 +854,16 @@ PROTO,
                 'targets' => ['utf8_map_v.proto'],
                 'expect' => 'utf8_validation',
             ],
-            'custom_default_int' => [
+            'extension_range_only' => [
                 'files' => [
-                    'def_int.proto' => <<<'PROTO'
+                    'ext_range.proto' => <<<'PROTO'
 edition = "2023";
-package neg.d1;
-message M { int32 x = 1 [default = 42]; }
+package neg.extrange;
+message Extensible { extensions 100 to 199; }
 PROTO,
                 ],
-                'targets' => ['def_int.proto'],
-                'expect' => 'default',
-            ],
-            'custom_default_neg_zero' => [
-                'files' => [
-                    'def_neg0.proto' => <<<'PROTO'
-edition = "2023";
-package neg.d2;
-message M { float f = 1 [default = -0.0]; }
-PROTO,
-                ],
-                'targets' => ['def_neg0.proto'],
-                'expect' => 'default',
-            ],
-            'custom_default_enum' => [
-                'files' => [
-                    'def_enum.proto' => <<<'PROTO'
-edition = "2023";
-package neg.d3;
-enum E { E_ZERO = 0; E_ONE = 1; }
-message M { E e = 1 [default = E_ONE]; }
-PROTO,
-                ],
-                'targets' => ['def_enum.proto'],
-                'expect' => 'default',
+                'targets' => ['ext_range.proto'],
+                'expect' => 'extension',
             ],
             'non_option_extension' => [
                 'files' => [
@@ -980,7 +931,6 @@ PROTO,
         $badClasses = [
             'utf8_scalar' => [self::pbClass('NegUtf8Scalar\\BadUtf8Scalar'), 'utf8_validation'],
             'utf8_map' => [self::pbClass('NegUtf8Map\\BadUtf8Map'), 'utf8_validation'],
-            'custom_default' => [self::pbClass('NegCustomDef\\BadCustomDefault'), 'default'],
         ];
 
         foreach ($badClasses as $label => [$cls, $expectedSubstr]) {
@@ -1004,6 +954,393 @@ PROTO,
         self::assertSame(
             "\x0a\x00\"\$\\\n\r\t",
             ProtobufEditionMetadata::decodePhpStringLiteral('"\\x0a\\0\\"\\$\\\\\\n\\r\\t"'),
+        );
+    }
+
+    public function testClosedEnumsAcrossScopesAndUnknownValues(): void
+    {
+        $genCls = 'EditionsGen\\EdClosed\\ClosedHolder';
+        $opaqueCls = 'EditionsGen\\EdClosed\\OpaqueClosedHolder';
+        $pbCls = self::pbClass('EdClosedPb\\ClosedHolder');
+
+        // 1. Absent state: empty wire, getters resolve to non-zero first enumerator or explicit [default]
+        $empty = self::make($genCls);
+        self::assertNull($empty->color);
+        self::assertFalse($empty->hasColor());
+        self::assertSame(1, $empty->getColor()); // CLOSED_COLOR_RED = 1 (first declared enumerator)
+        self::assertFalse($empty->hasExplicitColor());
+        self::assertSame(2, $empty->getExplicitColor()); // [default = CLOSED_COLOR_BLUE]
+        self::assertFalse($empty->hasNegColor());
+        self::assertSame(-5, $empty->getNegColor()); // [default = CLOSED_COLOR_NEG]
+        self::assertFalse($empty->hasNested());
+        self::assertSame(11, $empty->getNested()); // NESTED_FIRST = 11
+        self::assertFalse($empty->hasImportedEd());
+        self::assertSame(7, $empty->getImportedEd()); // DEP_CLOSED_SEVEN = 7 (cross-file Editions CLOSED)
+        self::assertFalse($empty->hasImportedP2());
+        self::assertSame(42, $empty->getImportedP2()); // P2_FIRST = 42 (cross-file proto2 enum)
+        self::assertFalse($empty->hasOneofClosed());
+        self::assertSame(1, $empty->getOneofClosed());
+        self::assertSame('', self::asGen($empty)->marshalOmnibuf(true));
+
+        // Opaque on empty wire resolves the exact same defaults
+        $opEmpty = self::make($opaqueCls, '');
+        self::assertFalse($opEmpty->hasColor());
+        self::assertSame(1, $opEmpty->getColor());
+        self::assertFalse($opEmpty->hasExplicitColor());
+        self::assertSame(2, $opEmpty->getExplicitColor());
+        self::assertFalse($opEmpty->hasNegColor());
+        self::assertSame(-5, $opEmpty->getNegColor());
+        self::assertFalse($opEmpty->hasNested());
+        self::assertSame(11, $opEmpty->getNested());
+        self::assertFalse($opEmpty->hasImportedEd());
+        self::assertSame(7, $opEmpty->getImportedEd());
+        self::assertFalse($opEmpty->hasImportedP2());
+        self::assertSame(42, $opEmpty->getImportedP2());
+        self::assertFalse($opEmpty->hasOneofClosed());
+        self::assertSame(1, $opEmpty->getOneofClosed());
+
+        // Tier 2 ProtobufCodec on empty message
+        $pbEmpty = self::make($pbCls);
+        self::assertSame('', ProtobufCodec::marshal(self::asMessage($pbEmpty), true));
+        self::assertSame(1, ProtobufCodec::defaultValue($pbCls, 1));
+        self::assertSame(2, ProtobufCodec::defaultValue($pbCls, 2));
+        self::assertSame(-5, ProtobufCodec::defaultValue($pbCls, 3));
+        self::assertSame(11, ProtobufCodec::defaultValue($pbCls, 4));
+        self::assertSame(7, ProtobufCodec::defaultValue($pbCls, 5));
+        self::assertSame(42, ProtobufCodec::defaultValue($pbCls, 6));
+        self::assertSame(1, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 1));
+        self::assertSame(2, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 2));
+        self::assertSame(-5, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 3));
+        self::assertSame(11, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 4));
+        self::assertSame(7, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 5));
+        self::assertSame(42, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 6));
+
+        // 2. Present fields equal to default, explicit 0 (undeclared on enum!), and unknown positive/negative values
+        $pop = self::make(
+            $genCls,
+            color: 1, // equals first-enumerator default -> MUST be emitted on wire
+            explicitColor: 0, // undeclared 0 -> MUST be emitted on wire
+            negColor: -999, // unknown negative int
+            nested: 99, // unknown positive int
+            importedEd: -12, // unknown negative int on cross-file Editions closed enum
+            importedP2: 777, // unknown positive int on cross-file proto2 enum
+            palette: [1, 2, 42, -8],
+            expandedPalette: [1, -3, 123],
+            labels: ['primary' => 1, 'future' => 77, 'neg' => -12],
+            oneofClosed: -55,
+        );
+        $wire = self::asGen($pop)->marshalOmnibuf(true);
+        self::assertNotSame('', $wire);
+        // Verify WireType::SINT tag is emitted for closed enum field #1
+        self::assertStringContainsString(Wire::encodeTag(1, WireType::SINT), $wire);
+
+        // Tier 1 Eager round-trip
+        $rt = self::unmarshalGen($genCls, $wire);
+        self::assertTrue($rt->hasColor());
+        self::assertSame(1, $rt->getColor());
+        self::assertTrue($rt->hasExplicitColor());
+        self::assertSame(0, $rt->getExplicitColor());
+        self::assertTrue($rt->hasNegColor());
+        self::assertSame(-999, $rt->getNegColor());
+        self::assertTrue($rt->hasNested());
+        self::assertSame(99, $rt->getNested());
+        self::assertTrue($rt->hasImportedEd());
+        self::assertSame(-12, $rt->getImportedEd());
+        self::assertTrue($rt->hasImportedP2());
+        self::assertSame(777, $rt->getImportedP2());
+        self::assertSame([1, 2, 42, -8], $rt->palette);
+        self::assertSame([1, -3, 123], $rt->expandedPalette);
+        self::assertSame(['future' => 77, 'neg' => -12, 'primary' => 1], $rt->labels);
+        self::assertSame(10, $rt->getPickCase());
+        self::assertTrue($rt->hasOneofClosed());
+        self::assertSame(-55, $rt->getOneofClosed());
+        self::assertSame($wire, self::asGen($rt)->marshalOmnibuf(true));
+
+        // Tier 1 Opaque round-trip & splicing
+        $op = self::make($opaqueCls, $wire);
+        self::assertTrue($op->hasColor());
+        self::assertSame(1, $op->getColor());
+        self::assertTrue($op->hasExplicitColor());
+        self::assertSame(0, $op->getExplicitColor());
+        self::assertSame(-999, $op->getNegColor());
+        self::assertSame(99, $op->getNested());
+        self::assertSame(-12, $op->getImportedEd());
+        self::assertSame(777, $op->getImportedP2());
+        self::assertSame([1, 2, 42, -8], $op->getPalette());
+        self::assertSame([1, -3, 123], $op->getExpandedPalette());
+        self::assertSame(['future' => 77, 'neg' => -12, 'primary' => 1], $op->getLabels());
+        self::assertTrue($op->hasOneofClosed());
+        self::assertSame(-55, $op->getOneofClosed());
+
+        // Clearing field via Opaque reverts to first-enumerator default and removes from wire
+        $op->setColor(null);
+        self::assertFalse($op->hasColor());
+        self::assertSame(1, $op->getColor());
+        $spliced = (string) $op->marshal();
+        $rtSpliced = self::unmarshalGen($genCls, $spliced);
+        self::assertFalse($rtSpliced->hasColor());
+        self::assertSame(1, $rtSpliced->getColor());
+
+        // Replace mode resets absent fields back to first-enumerator / declared defaults
+        self::asGen($rt)->unmarshalInto('', false);
+        self::assertFalse($rt->hasColor());
+        self::assertSame(1, $rt->getColor());
+        self::assertFalse($rt->hasExplicitColor());
+        self::assertSame(2, $rt->getExplicitColor());
+        self::assertFalse($rt->hasNegColor());
+        self::assertSame(-5, $rt->getNegColor());
+        self::assertFalse($rt->hasNested());
+        self::assertSame(11, $rt->getNested());
+        self::assertFalse($rt->hasOneofClosed());
+        self::assertSame(1, $rt->getOneofClosed());
+        self::assertSame([], $rt->palette);
+        self::assertSame([], $rt->labels);
+
+        // Tier 2 ProtobufCodec byte-for-byte parity (including unknown positive & negative values + replace mode)
+        $pbRt = self::unmarshalPb($wire, 'EdClosedPb\\ClosedHolder');
+        self::assertTrue($pbRt->hasColor());
+        self::assertSame(1, $pbRt->getColor());
+        self::assertTrue($pbRt->hasExplicitColor());
+        self::assertSame(0, $pbRt->getExplicitColor());
+        self::assertSame(-999, $pbRt->getNegColor());
+        self::assertSame(99, $pbRt->getNested());
+        self::assertSame(-12, $pbRt->getImportedEd());
+        self::assertSame(777, $pbRt->getImportedP2());
+        self::assertSame([1, 2, 42, -8], iterator_to_array($pbRt->getPalette()));
+        self::assertSame([1, -3, 123], iterator_to_array($pbRt->getExpandedPalette()));
+        self::assertSame(77, $pbRt->getLabels()['future']);
+        self::assertSame(-12, $pbRt->getLabels()['neg']);
+        self::assertTrue($pbRt->hasOneofClosed());
+        self::assertSame(-55, $pbRt->getOneofClosed());
+        self::assertSame($wire, ProtobufCodec::marshal(self::asMessage($pbRt), true));
+
+        // Replace mode on Tier 2 resets presence and restores first-enumerator / declared defaults
+        ProtobufCodec::unmarshal('', self::asMessage($pbRt), false);
+        self::assertFalse($pbRt->hasColor());
+        self::assertSame(1, $pbRt->getColor());
+        self::assertSame(1, ProtobufCodec::getFieldValue(self::asMessage($pbRt), 1));
+        self::assertFalse($pbRt->hasExplicitColor());
+        self::assertSame(2, $pbRt->getExplicitColor());
+        self::assertFalse($pbRt->hasNegColor());
+        self::assertSame(-5, $pbRt->getNegColor());
+        self::assertFalse($pbRt->hasOneofClosed());
+        self::assertSame(1, ProtobufCodec::getFieldValue(self::asMessage($pbRt), 10));
+        self::assertSame('', ProtobufCodec::marshal(self::asMessage($pbRt), true));
+    }
+
+    public function testNonZeroDefaultsAllTypesTier1AndTier2(): void
+    {
+        $genCls = 'EditionsGen\\EdDef\\DefaultsMsg';
+        $opaqueCls = 'EditionsGen\\EdDef\\OpaqueDefaultsMsg';
+        $pbCls = self::pbClass('EdDef\\DefaultsMsg');
+
+        $expectedStr = "localhost\n\"世界\"\t\\\$x";
+        $expectedRaw = "\x00\xff\xff\x07\x08\x0c\n\r\t\x0b\\'\"\x01A";
+        $negZero32Hex = '00000080';
+        $posZero32Hex = '00000000';
+        $negZero64Hex = '0000000000000080';
+        $posZero64Hex = '0000000000000000';
+
+        // 1. Fresh absent Tier 1 Eager message resolves all declared defaults and marshals to ''
+        $empty = self::make($genCls);
+        self::assertSame('', self::asGen($empty)->marshalOmnibuf(true));
+        self::assertFalse($empty->hasB());
+        self::assertTrue($empty->getB());
+        self::assertFalse($empty->hasI32());
+        self::assertSame(-42, $empty->getI32());
+        self::assertSame(4000000000, $empty->getU32());
+        self::assertSame(-9000000000000000000, $empty->getI64());
+        self::assertSame(\PHP_INT_MIN, $empty->getI64Min());
+        self::assertSame(-1, $empty->getU64()); // 18446744073709551615 as raw 64-bit int
+        self::assertSame(-7, $empty->getSi32());
+        self::assertSame(-9999999999, $empty->getSi64());
+        self::assertSame(3000000000, $empty->getF32());
+        self::assertSame(\OmniBuf\UInt64::fromDecimalString('18000000000000000000'), $empty->getF64());
+        self::assertSame(-123, $empty->getSf32());
+        self::assertSame(-456789012345, $empty->getSf64());
+        self::assertSame(1.5, $empty->getFlt());
+        self::assertSame($negZero32Hex, bin2hex(pack('g', $empty->getFltNeg0())));
+        self::assertTrue(is_infinite($empty->getFltInf()) && $empty->getFltInf() > 0);
+        self::assertTrue(is_infinite($empty->getFltNinf()) && $empty->getFltNinf() < 0);
+        self::assertTrue(is_nan($empty->getFltNan()));
+        self::assertSame(-2.25, $empty->getDbl());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $empty->getDblNeg0())));
+        self::assertTrue(is_infinite($empty->getDblInf()) && $empty->getDblInf() > 0);
+        self::assertTrue(is_infinite($empty->getDblNinf()) && $empty->getDblNinf() < 0);
+        self::assertTrue(is_nan($empty->getDblNan()));
+        self::assertSame($expectedStr, $empty->getStr());
+        self::assertSame($expectedRaw, $empty->getRaw());
+        self::assertSame(7, $empty->getMode());
+        self::assertFalse($empty->hasOInt());
+        self::assertSame(77, $empty->getOInt());
+        self::assertFalse($empty->hasONeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $empty->getONeg0())));
+        self::assertFalse($empty->hasOStr());
+        self::assertSame('oneof-def', $empty->getOStr());
+        self::assertFalse($empty->hasOMode());
+        self::assertSame(7, $empty->getOMode());
+
+        // 2. Fresh absent Tier 1 Opaque view resolves all declared defaults
+        $opEmpty = self::make($opaqueCls, '');
+        self::assertFalse($opEmpty->hasB());
+        self::assertTrue($opEmpty->getB());
+        self::assertFalse($opEmpty->hasI32());
+        self::assertSame(-42, $opEmpty->getI32());
+        self::assertSame(\PHP_INT_MIN, $opEmpty->getI64Min());
+        self::assertSame(-1, $opEmpty->getU64());
+        self::assertSame($negZero32Hex, bin2hex(pack('g', $opEmpty->getFltNeg0())));
+        self::assertTrue(is_infinite($opEmpty->getFltInf()) && $opEmpty->getFltInf() > 0);
+        self::assertTrue(is_infinite($opEmpty->getFltNinf()) && $opEmpty->getFltNinf() < 0);
+        self::assertTrue(is_nan($opEmpty->getFltNan()));
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $opEmpty->getDblNeg0())));
+        self::assertTrue(is_infinite($opEmpty->getDblInf()) && $opEmpty->getDblInf() > 0);
+        self::assertTrue(is_infinite($opEmpty->getDblNinf()) && $opEmpty->getDblNinf() < 0);
+        self::assertTrue(is_nan($opEmpty->getDblNan()));
+        self::assertSame($expectedStr, $opEmpty->getStr());
+        self::assertSame($expectedRaw, $opEmpty->getRaw());
+        self::assertSame(7, $opEmpty->getMode());
+        self::assertFalse($opEmpty->hasOInt());
+        self::assertSame(77, $opEmpty->getOInt());
+        self::assertFalse($opEmpty->hasONeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $opEmpty->getONeg0())));
+
+        // 3. Tier 2 protoc --php_out absent message marshals to '' (even with inf/-inf/nan defaults)
+        // and ProtobufCodec::getFieldValue() resolves every absent default accurately
+        $pbEmpty = self::make($pbCls);
+        self::assertSame('', ProtobufCodec::marshal(self::asMessage($pbEmpty), true));
+        self::assertTrue($pbEmpty->getB());
+        self::assertSame(-42, $pbEmpty->getI32());
+        self::assertSame('localhost', $pbEmpty->getPlainStr());
+        self::assertSame($expectedStr, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 23));
+        self::assertSame(7, $pbEmpty->getMode());
+        self::assertSame($negZero32Hex, bin2hex(pack('g', ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 14))));
+        self::assertTrue(is_infinite(ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 15)));
+        self::assertTrue(is_infinite(ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 16)));
+        self::assertTrue(is_nan(ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 17)));
+        self::assertSame($negZero64Hex, bin2hex(pack('e', ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 19))));
+        self::assertSame($expectedRaw, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 24));
+        self::assertSame(77, ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 26));
+        self::assertSame($negZero64Hex, bin2hex(pack('e', ProtobufCodec::getFieldValue(self::asMessage($pbEmpty), 27))));
+
+        // 4. Present fields equal to defaults OR explicit 0 / false / +0.0 / '' MUST be emitted on wire
+        $explicit = self::make(
+            $genCls,
+            b: true, // equal to default
+            i32: -42, // equal to default
+            u32: 0, // explicit 0
+            i64: 0, // explicit 0
+            fltNeg0: 0.0, // explicit +0.0 on -0.0 default!
+            fltInf: \INF, // equal to default
+            fltNinf: -\INF, // equal to default
+            fltNan: \NAN, // NaN
+            dblNeg0: -0.0, // equal to default -0.0
+            str: '', // explicit empty string on non-empty default
+            raw: '', // explicit empty bytes on non-empty default
+            mode: 7, // equal to default
+            oNeg0: 0.0, // explicit +0.0 on -0.0-default oneof!
+        );
+        $wireExp = self::asGen($explicit)->marshalOmnibuf(true);
+        self::assertNotSame('', $wireExp);
+
+        // Tier 1 Eager round-trip
+        $rtExp = self::unmarshalGen($genCls, $wireExp);
+        self::assertTrue($rtExp->hasB());
+        self::assertTrue($rtExp->getB());
+        self::assertTrue($rtExp->hasI32());
+        self::assertSame(-42, $rtExp->getI32());
+        self::assertTrue($rtExp->hasU32());
+        self::assertSame(0, $rtExp->getU32());
+        self::assertTrue($rtExp->hasFltNeg0());
+        self::assertSame($posZero32Hex, bin2hex(pack('g', $rtExp->getFltNeg0())));
+        self::assertTrue($rtExp->hasFltInf() && is_infinite($rtExp->getFltInf()) && $rtExp->getFltInf() > 0);
+        self::assertTrue($rtExp->hasFltNinf() && is_infinite($rtExp->getFltNinf()) && $rtExp->getFltNinf() < 0);
+        self::assertTrue($rtExp->hasFltNan() && is_nan($rtExp->getFltNan()));
+        self::assertTrue($rtExp->hasDblNeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $rtExp->getDblNeg0())));
+        self::assertTrue($rtExp->hasStr());
+        self::assertSame('', $rtExp->getStr());
+        self::assertTrue($rtExp->hasRaw());
+        self::assertSame('', $rtExp->getRaw());
+        self::assertTrue($rtExp->hasMode());
+        self::assertSame(7, $rtExp->getMode());
+        self::assertSame(27, $rtExp->getChoiceCase());
+        self::assertTrue($rtExp->hasONeg0());
+        self::assertSame($posZero64Hex, bin2hex(pack('e', $rtExp->getONeg0())));
+        // Unset sibling oneof still resolves to its own default
+        self::assertFalse($rtExp->hasOInt());
+        self::assertSame(77, $rtExp->getOInt());
+
+        // Tier 1 Opaque round-trip & splice check
+        $opExp = self::make($opaqueCls, $wireExp);
+        self::assertTrue($opExp->hasFltNeg0());
+        self::assertSame($posZero32Hex, bin2hex(pack('g', $opExp->getFltNeg0())));
+        self::assertTrue($opExp->hasDblNeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $opExp->getDblNeg0())));
+        self::assertTrue($opExp->hasStr());
+        self::assertSame('', $opExp->getStr());
+        self::assertTrue($opExp->hasONeg0());
+        self::assertSame($posZero64Hex, bin2hex(pack('e', $opExp->getONeg0())));
+        $opExp->setFltNeg0(null);
+        self::assertFalse($opExp->hasFltNeg0());
+        self::assertSame($negZero32Hex, bin2hex(pack('g', $opExp->getFltNeg0())));
+
+        // Tier 2 ProtobufCodec byte-for-byte parity
+        $pbRt = self::unmarshalPb($wireExp, 'EdDef\\DefaultsMsg');
+        self::assertTrue($pbRt->hasB());
+        self::assertTrue($pbRt->getB());
+        self::assertTrue($pbRt->hasI32());
+        self::assertSame(-42, $pbRt->getI32());
+        self::assertTrue($pbRt->hasU32());
+        self::assertSame(0, $pbRt->getU32());
+        self::assertTrue($pbRt->hasFltNeg0());
+        self::assertSame($posZero32Hex, bin2hex(pack('g', $pbRt->getFltNeg0())));
+        self::assertTrue($pbRt->hasFltInf() && is_infinite($pbRt->getFltInf()) && $pbRt->getFltInf() > 0);
+        self::assertTrue($pbRt->hasFltNinf() && is_infinite($pbRt->getFltNinf()) && $pbRt->getFltNinf() < 0);
+        self::assertTrue($pbRt->hasFltNan() && is_nan($pbRt->getFltNan()));
+        self::assertTrue($pbRt->hasDblNeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $pbRt->getDblNeg0())));
+        self::assertTrue($pbRt->hasStr());
+        self::assertSame('', $pbRt->getStr());
+        self::assertTrue($pbRt->hasRaw());
+        self::assertSame('', $pbRt->getRaw());
+        self::assertTrue($pbRt->hasMode());
+        self::assertSame(7, $pbRt->getMode());
+        self::assertTrue($pbRt->hasONeg0());
+        self::assertSame($posZero64Hex, bin2hex(pack('e', $pbRt->getONeg0())));
+        self::assertSame($wireExp, ProtobufCodec::marshal(self::asMessage($pbRt), true));
+
+        // 5. Replace mode resets all fields to absent -> getters resolve back to declared defaults
+        self::asGen($rtExp)->unmarshalInto('', false);
+        self::assertFalse($rtExp->hasB());
+        self::assertTrue($rtExp->getB());
+        self::assertFalse($rtExp->hasFltNeg0());
+        self::assertSame($negZero32Hex, bin2hex(pack('g', $rtExp->getFltNeg0())));
+        self::assertFalse($rtExp->hasStr());
+        self::assertSame($expectedStr, $rtExp->getStr());
+        self::assertFalse($rtExp->hasRaw());
+        self::assertSame($expectedRaw, $rtExp->getRaw());
+        self::assertFalse($rtExp->hasONeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', $rtExp->getONeg0())));
+
+        ProtobufCodec::unmarshal('', self::asMessage($pbRt), false);
+        self::assertFalse($pbRt->hasB());
+        self::assertTrue($pbRt->getB());
+        self::assertFalse($pbRt->hasI32());
+        self::assertSame(-42, $pbRt->getI32());
+        self::assertFalse($pbRt->hasFltNeg0());
+        self::assertSame($negZero32Hex, bin2hex(pack('g', ProtobufCodec::getFieldValue(self::asMessage($pbRt), 14))));
+        self::assertFalse($pbRt->hasStr());
+        self::assertSame($expectedStr, ProtobufCodec::getFieldValue(self::asMessage($pbRt), 23));
+        self::assertFalse($pbRt->hasRaw());
+        self::assertSame($expectedRaw, ProtobufCodec::getFieldValue(self::asMessage($pbRt), 24));
+        self::assertFalse($pbRt->hasONeg0());
+        self::assertSame($negZero64Hex, bin2hex(pack('e', ProtobufCodec::getFieldValue(self::asMessage($pbRt), 27))));
+        self::assertSame('', ProtobufCodec::marshal(self::asMessage($pbRt), true));
+
+        // 6. Direct C-escape bytes unescaping verification
+        self::assertSame(
+            "\x07\x08\x0c\n\r\t\x0b\\?'\"\x00\xfe\x01A\xc3\xa9\xf0\x9f\x98\x80",
+            EditionResolver::unescapeProtoBytes('\\a\\b\\f\\n\\r\\t\\v\\\\\\?\\\'\\"\\0\\xfe\\x01A\\u00e9\\U0001F600'),
         );
     }
 
@@ -1217,6 +1554,117 @@ export message Record2026 {
 }
 PROTO);
 
+        file_put_contents($p . '/dep_closed_ed.proto', <<<'PROTO'
+edition = "2023";
+package dep_closed_ed;
+
+option features.enum_type = CLOSED;
+
+enum DepClosed {
+  DEP_CLOSED_SEVEN = 7;
+  DEP_CLOSED_EIGHT = 8;
+}
+PROTO);
+
+        file_put_contents($p . '/dep_closed_p2.proto', <<<'PROTO'
+syntax = "proto2";
+package dep_closed_p2;
+
+enum P2Enum {
+  P2_FIRST = 42;
+  P2_SECOND = 43;
+}
+PROTO);
+
+        file_put_contents($p . '/ed_closed.proto', <<<'PROTO'
+edition = "2024";
+package ed_closed;
+
+import "dep_closed_ed.proto";
+import "dep_closed_p2.proto";
+
+enum ClosedColor {
+  option features.enum_type = CLOSED;
+  CLOSED_COLOR_RED = 1;
+  CLOSED_COLOR_BLUE = 2;
+  CLOSED_COLOR_NEG = -5;
+}
+
+enum ClosedMapTag {
+  option features.enum_type = CLOSED;
+  CLOSED_MAP_TAG_UNSPECIFIED = 0;
+  CLOSED_MAP_TAG_VIP = 1;
+}
+
+message ClosedHolder {
+  enum NestedClosed {
+    option features.enum_type = CLOSED;
+    NESTED_FIRST = 11;
+    NESTED_SECOND = 22;
+  }
+
+  ClosedColor color = 1;
+  ClosedColor explicit_color = 2 [default = CLOSED_COLOR_BLUE];
+  ClosedColor neg_color = 3 [default = CLOSED_COLOR_NEG];
+  NestedClosed nested = 4;
+  dep_closed_ed.DepClosed imported_ed = 5;
+  dep_closed_p2.P2Enum imported_p2 = 6;
+  repeated ClosedColor palette = 7 [features.repeated_field_encoding = PACKED];
+  repeated ClosedColor expanded_palette = 8 [features.repeated_field_encoding = EXPANDED];
+  map<string, ClosedMapTag> labels = 9;
+  oneof pick {
+    ClosedColor oneof_closed = 10;
+    int32 oneof_num = 11;
+  }
+}
+PROTO);
+
+        file_put_contents($p . '/ed_defaults.proto', <<<'PROTO'
+edition = "2023";
+package ed_def;
+option php_namespace = "EdDef";
+
+enum OpenMode {
+  OPEN_MODE_UNSPECIFIED = 0;
+  OPEN_MODE_FAST = 7;
+}
+
+message DefaultsMsg {
+  bool b = 1 [default = true];
+  int32 i32 = 2 [default = -42];
+  uint32 u32 = 3 [default = 4000000000];
+  int64 i64 = 4 [default = -9000000000000000000];
+  int64 i64_min = 5 [default = -9223372036854775808];
+  uint64 u64 = 6 [default = 18446744073709551615];
+  sint32 si32 = 7 [default = -7];
+  sint64 si64 = 8 [default = -9999999999];
+  fixed32 f32 = 9 [default = 3000000000];
+  fixed64 f64 = 10 [default = 18000000000000000000];
+  sfixed32 sf32 = 11 [default = -123];
+  sfixed64 sf64 = 12 [default = -456789012345];
+  float flt = 13 [default = 1.5];
+  float flt_neg0 = 14 [default = -0.0];
+  float flt_inf = 15 [default = inf];
+  float flt_ninf = 16 [default = -inf];
+  float flt_nan = 17 [default = nan];
+  double dbl = 18 [default = -2.25];
+  double dbl_neg0 = 19 [default = -0.0];
+  double dbl_inf = 20 [default = inf];
+  double dbl_ninf = 21 [default = -inf];
+  double dbl_nan = 22 [default = nan];
+  string str = 23 [default = "localhost\n\"世界\"\t\\$x"];
+  bytes raw = 24 [default = "\x00\xff\377\a\b\f\n\r\t\v\\\'\"\001A"];
+  OpenMode mode = 25 [default = OPEN_MODE_FAST];
+  oneof choice {
+    int32 o_int = 26 [default = 77];
+    double o_neg0 = 27 [default = -0.0];
+    string o_str = 28 [default = "oneof-def"];
+    OpenMode o_mode = 29 [default = OPEN_MODE_FAST];
+  }
+  string plain_str = 30 [default = "localhost"];
+}
+PROTO);
+
         file_put_contents($p . '/bad_utf8_scalar.proto', <<<'PROTO'
 edition = "2023";
 package neg.utf8scalar;
@@ -1235,15 +1683,184 @@ message BadUtf8Map {
   map<string, int32> m = 1;
 }
 PROTO);
+    }
 
-        file_put_contents($p . '/bad_default.proto', <<<'PROTO'
-edition = "2023";
-package neg.customdef;
-option php_namespace = "NegCustomDef";
-message BadCustomDefault {
-  int32 x = 1 [default = 42];
+    private static function generateTier2ClosedEnumFixture(): void
+    {
+        $protoDir = self::$tmpDir . '/proto';
+        $descFile = self::$tmpDir . '/ed_closed_pb.pb';
+        file_put_contents($protoDir . '/ed_closed_pb.proto', <<<'PROTO'
+edition = "2024";
+package ed_closed_pb;
+
+option php_namespace = "EdClosedPb";
+
+import "dep_closed_ed.proto";
+import "dep_closed_p2.proto";
+
+enum ClosedColor {
+  option features.enum_type = CLOSED;
+  CLOSED_COLOR_RED = 1;
+  CLOSED_COLOR_BLUE = 2;
+  CLOSED_COLOR_NEG = -5;
+}
+
+enum ClosedMapTag {
+  option features.enum_type = CLOSED;
+  CLOSED_MAP_TAG_UNSPECIFIED = 0;
+  CLOSED_MAP_TAG_VIP = 1;
+}
+
+message ClosedHolder {
+  enum NestedClosed {
+    option features.enum_type = CLOSED;
+    NESTED_FIRST = 11;
+    NESTED_SECOND = 22;
+  }
+
+  ClosedColor color = 1;
+  ClosedColor explicit_color = 2 [default = CLOSED_COLOR_BLUE];
+  ClosedColor neg_color = 3 [default = CLOSED_COLOR_NEG];
+  NestedClosed nested = 4;
+  dep_closed_ed.DepClosed imported_ed = 5;
+  dep_closed_p2.P2Enum imported_p2 = 6;
+  repeated ClosedColor palette = 7 [features.repeated_field_encoding = PACKED];
+  repeated ClosedColor expanded_palette = 8 [features.repeated_field_encoding = EXPANDED];
+  map<string, ClosedMapTag> labels = 9;
+  oneof pick {
+    ClosedColor oneof_closed = 10;
+    int32 oneof_num = 11;
+  }
 }
 PROTO);
+
+        [$exitCode, $output] = self::execCommand([
+            self::$protocBin,
+            '-I',
+            $protoDir,
+            '--include_imports',
+            "--descriptor_set_out={$descFile}",
+            $protoDir . '/ed_closed_pb.proto',
+        ]);
+        if ($exitCode !== 0) {
+            self::fail('protoc --descriptor_set_out failed for ed_closed_pb.proto: ' . $output);
+        }
+        $raw = (string) file_get_contents($descFile);
+        $hexLit = '"';
+        $len = \strlen($raw);
+        for ($i = 0; $i < $len; $i++) {
+            $hexLit .= \sprintf('\\x%02x', \ord($raw[$i]));
+        }
+        $hexLit .= '"';
+
+        $metaDir = self::$tmpDir . '/php/GPBMetadata';
+        $clsDir = self::$tmpDir . '/php/EdClosedPb';
+        if (!is_dir($metaDir)) {
+            mkdir($metaDir, 0o755, true);
+        }
+        if (!is_dir($clsDir)) {
+            mkdir($clsDir, 0o755, true);
+        }
+
+        file_put_contents($metaDir . '/EdClosedPb.php', <<<PHP
+<?php
+namespace GPBMetadata;
+
+class EdClosedPb
+{
+    public static \$is_initialized = false;
+
+    public static function initOnce()
+    {
+        \$pool = \\Google\\Protobuf\\Internal\\DescriptorPool::getGeneratedPool();
+        if (static::\$is_initialized == true) {
+            return;
+        }
+        \$pool->internalAddGeneratedFile({$hexLit}, true);
+        static::\$is_initialized = true;
+    }
+}
+PHP);
+
+        file_put_contents($clsDir . '/ClosedHolder.php', <<<'PHP'
+<?php
+namespace EdClosedPb;
+
+use Google\Protobuf\Internal\GPBType;
+use Google\Protobuf\Internal\GPBUtil;
+use Google\Protobuf\Internal\MapField;
+use Google\Protobuf\Internal\Message;
+use Google\Protobuf\Internal\RepeatedField;
+
+class ClosedHolder extends Message
+{
+    protected $color = null;
+    protected $explicit_color = null;
+    protected $neg_color = null;
+    protected $nested = null;
+    protected $imported_ed = null;
+    protected $imported_p2 = null;
+    private $palette;
+    private $expanded_palette;
+    private $labels;
+    protected $pick;
+
+    public function __construct($data = null)
+    {
+        \GPBMetadata\EdClosedPb::initOnce();
+        parent::__construct($data);
+    }
+
+    public function getColor(): int { return isset($this->color) ? $this->color : 1; }
+    public function hasColor(): bool { return isset($this->color); }
+    public function clearColor(): void { unset($this->color); }
+    public function setColor(int $var): self { GPBUtil::checkEnum($var); $this->color = $var; return $this; }
+
+    public function getExplicitColor(): int { return isset($this->explicit_color) ? $this->explicit_color : 2; }
+    public function hasExplicitColor(): bool { return isset($this->explicit_color); }
+    public function clearExplicitColor(): void { unset($this->explicit_color); }
+    public function setExplicitColor(int $var): self { GPBUtil::checkEnum($var); $this->explicit_color = $var; return $this; }
+
+    public function getNegColor(): int { return isset($this->neg_color) ? $this->neg_color : -5; }
+    public function hasNegColor(): bool { return isset($this->neg_color); }
+    public function clearNegColor(): void { unset($this->neg_color); }
+    public function setNegColor(int $var): self { GPBUtil::checkEnum($var); $this->neg_color = $var; return $this; }
+
+    public function getNested(): int { return isset($this->nested) ? $this->nested : 11; }
+    public function hasNested(): bool { return isset($this->nested); }
+    public function clearNested(): void { unset($this->nested); }
+    public function setNested(int $var): self { GPBUtil::checkEnum($var); $this->nested = $var; return $this; }
+
+    public function getImportedEd(): int { return isset($this->imported_ed) ? $this->imported_ed : 7; }
+    public function hasImportedEd(): bool { return isset($this->imported_ed); }
+    public function clearImportedEd(): void { unset($this->imported_ed); }
+    public function setImportedEd(int $var): self { GPBUtil::checkEnum($var); $this->imported_ed = $var; return $this; }
+
+    public function getImportedP2(): int { return isset($this->imported_p2) ? $this->imported_p2 : 42; }
+    public function hasImportedP2(): bool { return isset($this->imported_p2); }
+    public function clearImportedP2(): void { unset($this->imported_p2); }
+    public function setImportedP2(int $var): self { GPBUtil::checkEnum($var); $this->imported_p2 = $var; return $this; }
+
+    public function getPalette() { return $this->palette; }
+    public function setPalette($var): self { $arr = GPBUtil::checkRepeatedField($var, GPBType::ENUM); $this->palette = $arr; return $this; }
+
+    public function getExpandedPalette() { return $this->expanded_palette; }
+    public function setExpandedPalette($var): self { $arr = GPBUtil::checkRepeatedField($var, GPBType::ENUM); $this->expanded_palette = $arr; return $this; }
+
+    public function getLabels() { return $this->labels; }
+    public function setLabels($var): self { $arr = GPBUtil::checkMapField($var, GPBType::STRING, GPBType::ENUM); $this->labels = $arr; return $this; }
+
+    public function getOneofClosed(): int { return $this->hasOneof(10) ? $this->readOneof(10) : 1; }
+    public function hasOneofClosed(): bool { return $this->hasOneof(10); }
+    public function setOneofClosed(int $var): self { GPBUtil::checkEnum($var); $this->writeOneof(10, $var); return $this; }
+
+    public function getOneofNum(): int { return $this->readOneof(11); }
+    public function hasOneofNum(): bool { return $this->hasOneof(11); }
+    public function setOneofNum(int $var): self { GPBUtil::checkInt32($var); $this->writeOneof(11, $var); return $this; }
+
+    public function getPick(): string { return $this->whichOneof('pick'); }
+}
+PHP);
     }
 
     /**

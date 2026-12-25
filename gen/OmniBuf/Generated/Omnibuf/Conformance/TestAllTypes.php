@@ -92,6 +92,105 @@ final class TestAllTypes implements GeneratedMessage
         if ($f20OverflowStr !== null) { $this->f20OverflowStr = $f20OverflowStr; }
     }
 
+    public function getF1Uint32(): int
+    {
+        return $this->f1Uint32;
+    }
+
+    public function getF2Uint64(): int
+    {
+        return $this->f2Uint64;
+    }
+
+    public function getF3Sint32(): int
+    {
+        return $this->f3Sint32;
+    }
+
+    public function getF4Sint64(): int
+    {
+        return $this->f4Sint64;
+    }
+
+    public function getF5Bool(): bool
+    {
+        return $this->f5Bool;
+    }
+
+    public function getF6String(): string
+    {
+        return $this->f6String;
+    }
+
+    public function getF7Bytes(): string
+    {
+        return $this->f7Bytes;
+    }
+
+    public function hasF8SubMsg(): bool
+    {
+        return $this->f8SubMsg !== null;
+    }
+
+    public function getF8SubMsg(): ?\OmniBuf\Generated\Omnibuf\Conformance\AllTypesSubMsg
+    {
+        return $this->f8SubMsg;
+    }
+
+    /** @return list<string> */
+    public function getF9StringArr(): array
+    {
+        return $this->f9StringArr;
+    }
+
+    /** @return list<int> */
+    public function getF10Uint32Arr(): array
+    {
+        return $this->f10Uint32Arr;
+    }
+
+    public function hasF11SubMsgArr(): bool
+    {
+        return $this->f11SubMsgArr !== null;
+    }
+
+    /** @return list<\OmniBuf\Generated\Omnibuf\Conformance\AllTypesSubMsg> */
+    public function getF11SubMsgArr(): array
+    {
+        return $this->f11SubMsgArr;
+    }
+
+    /** @return array<string, int> */
+    public function getF12MapStrUint(): array
+    {
+        return $this->f12MapStrUint;
+    }
+
+    public function getF13Float32(): float
+    {
+        return $this->f13Float32;
+    }
+
+    public function getF14Float64(): float
+    {
+        return $this->f14Float64;
+    }
+
+    public function getF15Fixed32(): int
+    {
+        return $this->f15Fixed32;
+    }
+
+    public function getF16Fixed64(): int
+    {
+        return $this->f16Fixed64;
+    }
+
+    public function getF20OverflowStr(): string
+    {
+        return $this->f20OverflowStr;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

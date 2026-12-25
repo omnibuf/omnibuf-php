@@ -16,6 +16,7 @@ use Google\Protobuf\Internal\FieldDescriptorProto\Label;
 use Google\Protobuf\Internal\FieldDescriptorProto\Type;
 use Google\Protobuf\Internal\FileDescriptorProto;
 use Google\Protobuf\Internal\OneofDescriptorProto;
+use OmniBuf\UInt64;
 
 /**
  * Protobuf Editions (2023, 2024, 2026) feature inheritance resolver and validator.
@@ -95,7 +96,7 @@ final class EditionResolver
      * so cross-file closed-enum and enum-default checks resolve accurately.
      *
      * @param iterable<FileDescriptorProto> $files
-     * @return array<string, array{isClosed: bool, valuesByName: array<string, int>}>
+     * @return array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}>
      */
     public static function indexEnums(iterable $files): array
     {
@@ -117,7 +118,7 @@ final class EditionResolver
     }
 
     /**
-     * @param array<string, array{isClosed: bool, valuesByName: array<string, int>}> $index
+     * @param array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> $index
      */
     private static function indexMessageEnums(
         DescriptorProto $msg,
@@ -138,7 +139,7 @@ final class EditionResolver
     }
 
     /**
-     * @param array<string, array{isClosed: bool, valuesByName: array<string, int>}> $index
+     * @param array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> $index
      */
     private static function recordEnum(
         EnumDescriptorProto $enum,
@@ -149,12 +150,16 @@ final class EditionResolver
         $resolved = $parentFeatures->merge($enum->getOptions()?->getFeatures());
         $full = "{$scope}." . (string) $enum->getName();
         $valuesByName = [];
+        $firstValue = null;
         foreach ($enum->getValue() as $v) {
             /** @var EnumValueDescriptorProto $v */
-            $valuesByName[(string) $v->getName()] = (int) $v->getNumber();
+            $num = (((int) $v->getNumber()) << 32) >> 32;
+            $firstValue ??= $num;
+            $valuesByName[(string) $v->getName()] = $num;
         }
         $index[$full] = [
             'isClosed' => $resolved->enumType === EnumType::CLOSED,
+            'firstValue' => $firstValue ?? 0,
             'valuesByName' => $valuesByName,
         ];
     }
@@ -163,7 +168,7 @@ final class EditionResolver
      * Validates a `FileDescriptorProto` against OmniBuf's Editions 2023/2024/2026 rules
      * (and legacy `TYPE_GROUP` / `LABEL_REQUIRED` checks).
      *
-     * @param array<string, array{isClosed: bool, valuesByName: array<string, int>}> $enumIndex
+     * @param array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> $enumIndex
      */
     public static function validateFile(FileDescriptorProto $file, array $enumIndex): ResolvedFeatures
     {
@@ -177,10 +182,6 @@ final class EditionResolver
                 /** @var FieldDescriptorProto $ext */
                 self::validateExtension($ext, $fileName);
             }
-            foreach ($file->getEnumType() as $enum) {
-                /** @var EnumDescriptorProto $enum */
-                self::validateEnum($enum, $scope, $fileFeatures);
-            }
         }
 
         foreach ($file->getMessageType() as $msg) {
@@ -192,9 +193,9 @@ final class EditionResolver
     }
 
     /**
-     * Validates a single message (and its nested types, enums, extensions, and fields).
+     * Validates a single message (and its nested types, extensions, extension ranges, and fields).
      *
-     * @param array<string, array{isClosed: bool, valuesByName: array<string, int>}> $enumIndex
+     * @param array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> $enumIndex
      */
     public static function validateMessage(
         DescriptorProto $msg,
@@ -208,13 +209,15 @@ final class EditionResolver
         $displayMsg = ltrim($full, '.');
 
         if ($msgFeatures->isEditions) {
+            foreach ($msg->getExtensionRange() as $_) {
+                $ctx = $displayMsg !== '' ? $displayMsg : $fileName;
+                throw new \RuntimeException(
+                    "omnibuf: extension ranges in '{$ctx}' are not supported in Editions",
+                );
+            }
             foreach ($msg->getExtension() as $ext) {
                 /** @var FieldDescriptorProto $ext */
                 self::validateExtension($ext, $displayMsg !== '' ? $displayMsg : $fileName);
-            }
-            foreach ($msg->getEnumType() as $enum) {
-                /** @var EnumDescriptorProto $enum */
-                self::validateEnum($enum, $full, $msgFeatures);
             }
         }
 
@@ -266,21 +269,8 @@ final class EditionResolver
                 );
             }
 
-            if ($type === Type::TYPE_ENUM) {
-                $enumKey = self::normalizeTypeName((string) $f->getTypeName());
-                if (isset($enumIndex[$enumKey]) && $enumIndex[$enumKey]['isClosed']) {
-                    throw new \RuntimeException(
-                        "omnibuf: field '{$fieldPath}' references closed enum '{$enumKey}' "
-                        . '(features.enum_type = CLOSED is not supported in Editions)',
-                    );
-                }
-            }
-
-            if ($f->hasDefaultValue() && !self::isZeroDefault($f, $enumIndex)) {
-                $rawDefault = (string) $f->getDefaultValue();
-                throw new \RuntimeException(
-                    "omnibuf: field '{$fieldPath}' has unsupported custom non-zero default value '{$rawDefault}' in Editions",
-                );
+            if ((int) $f->getLabel() !== Label::LABEL_REPEATED && !self::isMessageType($type, true) && $f->hasDefaultValue()) {
+                self::resolveFieldDefault($f, $enumIndex);
             }
 
             // Also propagate field-level features onto synthetic map entry fields (e.g. map<string, ...> [features.utf8_validation = NONE])
@@ -298,15 +288,6 @@ final class EditionResolver
                                 "omnibuf: map string field '{$fieldPath}' uses unsupported utf8_validation = NONE; "
                                 . 'OmniBuf requires strict UTF-8 validation',
                             );
-                        }
-                        if ($efType === Type::TYPE_ENUM) {
-                            $enumKey = self::normalizeTypeName((string) $entryField->getTypeName());
-                            if (isset($enumIndex[$enumKey]) && $enumIndex[$enumKey]['isClosed']) {
-                                throw new \RuntimeException(
-                                    "omnibuf: map field '{$fieldPath}' references closed enum '{$enumKey}' "
-                                    . '(features.enum_type = CLOSED is not supported in Editions)',
-                                );
-                            }
                         }
                     }
                 }
@@ -365,18 +346,234 @@ final class EditionResolver
         return $name !== '' && $name[0] !== '.' ? ".{$name}" : $name;
     }
 
-    private static function validateEnum(
-        EnumDescriptorProto $enum,
-        string $scope,
-        ResolvedFeatures $parentFeatures,
-    ): void {
-        $resolved = $parentFeatures->merge($enum->getOptions()?->getFeatures());
-        if ($resolved->enumType === EnumType::CLOSED) {
-            $full = ltrim("{$scope}." . (string) $enum->getName(), '.');
+    /**
+     * Resolves the effective PHP default value for a singular scalar or enum field,
+     * honoring explicit `[default = ...]` options (including `-0.0`, `inf`, `-inf`, `nan`,
+     * UTF-8 strings, C-escaped bytes, and enum names) and closed-enum first-enumerator defaults.
+     *
+     * @param array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> $enumIndex
+     */
+    public static function resolveFieldDefault(FieldDescriptorProto $field, array $enumIndex): int|float|bool|string
+    {
+        $type = (int) $field->getType();
+        $hasDefault = $field->hasDefaultValue();
+        $raw = $hasDefault ? (string) $field->getDefaultValue() : '';
+
+        return match ($type) {
+            Type::TYPE_BOOL => $hasDefault ? self::parseBoolDefault($raw) : false,
+            Type::TYPE_INT32, Type::TYPE_SINT32, Type::TYPE_SFIXED32 => $hasDefault
+                ? ((self::parseSignedIntDefault($raw) << 32) >> 32)
+                : 0,
+            Type::TYPE_UINT32, Type::TYPE_FIXED32 => $hasDefault
+                ? (self::parseUnsigned32Default($raw) & 0xFFFFFFFF)
+                : 0,
+            Type::TYPE_INT64, Type::TYPE_SINT64, Type::TYPE_SFIXED64 => $hasDefault
+                ? self::parseSignedIntDefault($raw)
+                : 0,
+            Type::TYPE_UINT64, Type::TYPE_FIXED64 => $hasDefault
+                ? UInt64::fromDecimalString(trim($raw))
+                : 0,
+            Type::TYPE_FLOAT => $hasDefault ? self::parseFloatDefault($raw, true) : 0.0,
+            Type::TYPE_DOUBLE => $hasDefault ? self::parseFloatDefault($raw, false) : 0.0,
+            Type::TYPE_STRING => $hasDefault ? $raw : '',
+            Type::TYPE_BYTES => $hasDefault ? self::unescapeProtoBytes($raw) : '',
+            Type::TYPE_ENUM => self::resolveEnumDefault($field, $hasDefault, $raw, $enumIndex),
+            default => 0,
+        };
+    }
+
+    /**
+     * Decodes a Protobuf C-escaped `bytes` default string into raw binary bytes.
+     */
+    public static function unescapeProtoBytes(string $escaped): string
+    {
+        $out = '';
+        $len = \strlen($escaped);
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $escaped[$i];
+            if ($ch !== '\\' || $i + 1 >= $len) {
+                $out .= $ch;
+                continue;
+            }
+            $next = $escaped[++$i];
+            switch ($next) {
+                case 'a':
+                    $out .= "\x07";
+                    break;
+                case 'b':
+                    $out .= "\x08";
+                    break;
+                case 'f':
+                    $out .= "\x0c";
+                    break;
+                case 'n':
+                    $out .= "\n";
+                    break;
+                case 'r':
+                    $out .= "\r";
+                    break;
+                case 't':
+                    $out .= "\t";
+                    break;
+                case 'v':
+                    $out .= "\x0b";
+                    break;
+                case '\\':
+                    $out .= '\\';
+                    break;
+                case '?':
+                    $out .= '?';
+                    break;
+                case "'":
+                    $out .= "'";
+                    break;
+                case '"':
+                    $out .= '"';
+                    break;
+                case 'x':
+                case 'X':
+                    $hex = '';
+                    for ($k = 0; $k < 2 && $i + 1 < $len && ctype_xdigit($escaped[$i + 1]); $k++) {
+                        $hex .= $escaped[++$i];
+                    }
+                    if ($hex === '') {
+                        throw new \RuntimeException("omnibuf: invalid hex escape in bytes default '{$escaped}'");
+                    }
+                    $out .= \chr(((int) hexdec($hex)) & 0xFF);
+                    break;
+                case 'u':
+                case 'U':
+                    $digits = $next === 'u' ? 4 : 8;
+                    if ($i + $digits >= $len) {
+                        throw new \RuntimeException("omnibuf: truncated unicode escape in bytes default '{$escaped}'");
+                    }
+                    $hex = substr($escaped, $i + 1, $digits);
+                    if (!ctype_xdigit($hex)) {
+                        throw new \RuntimeException("omnibuf: invalid unicode escape in bytes default '{$escaped}'");
+                    }
+                    $i += $digits;
+                    $out .= self::encodeUtf8Codepoint((int) hexdec($hex));
+                    break;
+                default:
+                    if ($next >= '0' && $next <= '7') {
+                        $oct = $next;
+                        for ($k = 0; $k < 2 && $i + 1 < $len && $escaped[$i + 1] >= '0' && $escaped[$i + 1] <= '7'; $k++) {
+                            $oct .= $escaped[++$i];
+                        }
+                        $out .= \chr(((int) octdec($oct)) & 0xFF);
+                    } else {
+                        $out .= $next;
+                    }
+                    break;
+            }
+        }
+        return $out;
+    }
+
+    private static function encodeUtf8Codepoint(int $cp): string
+    {
+        if ($cp < 0 || $cp > 0x10FFFF || ($cp >= 0xD800 && $cp <= 0xDFFF)) {
+            throw new \RuntimeException("omnibuf: invalid unicode codepoint U+" . strtoupper(dechex($cp)));
+        }
+        if ($cp <= 0x7F) {
+            return \chr($cp);
+        }
+        if ($cp <= 0x7FF) {
+            return \chr(0xC0 | ($cp >> 6)) . \chr(0x80 | ($cp & 0x3F));
+        }
+        if ($cp <= 0xFFFF) {
+            return \chr(0xE0 | ($cp >> 12)) . \chr(0x80 | (($cp >> 6) & 0x3F)) . \chr(0x80 | ($cp & 0x3F));
+        }
+        return \chr(0xF0 | ($cp >> 18))
+            . \chr(0x80 | (($cp >> 12) & 0x3F))
+            . \chr(0x80 | (($cp >> 6) & 0x3F))
+            . \chr(0x80 | ($cp & 0x3F));
+    }
+
+    private static function parseBoolDefault(string $raw): bool
+    {
+        $norm = strtolower(trim($raw));
+        if ($norm === 'true') {
+            return true;
+        }
+        if ($norm === 'false') {
+            return false;
+        }
+        throw new \RuntimeException("omnibuf: invalid bool default value '{$raw}'");
+    }
+
+    private static function parseSignedIntDefault(string $raw): int
+    {
+        $trimmed = trim($raw);
+        if (preg_match('/^-?\d+$/', $trimmed) !== 1) {
+            throw new \RuntimeException("omnibuf: invalid integer default value '{$raw}'");
+        }
+        return (int) $trimmed;
+    }
+
+    private static function parseUnsigned32Default(string $raw): int
+    {
+        $trimmed = trim($raw);
+        if (preg_match('/^\d+$/', $trimmed) !== 1) {
+            throw new \RuntimeException("omnibuf: invalid uint32 default value '{$raw}'");
+        }
+        return (int) $trimmed;
+    }
+
+    private static function parseFloatDefault(string $raw, bool $isFloat32): float
+    {
+        $trimmed = trim($raw);
+        $lower = strtolower($trimmed);
+        if ($lower === 'inf' || $lower === '+inf' || $lower === 'infinity' || $lower === '+infinity') {
+            return \INF;
+        }
+        if ($lower === '-inf' || $lower === '-infinity') {
+            return -\INF;
+        }
+        if ($lower === 'nan' || $lower === '+nan' || $lower === '-nan') {
+            return \NAN;
+        }
+        if (!is_numeric($trimmed)) {
+            throw new \RuntimeException("omnibuf: invalid float default value '{$raw}'");
+        }
+        $val = (float) $trimmed;
+        if ($val === 0.0 && str_starts_with($trimmed, '-')) {
+            $val = -0.0;
+        }
+        if ($isFloat32) {
+            /** @var array{1: float} $u */
+            $u = unpack('g', pack('g', $val));
+            return $u[1];
+        }
+        return $val;
+    }
+
+    /**
+     * @param array<string, array{isClosed: bool, firstValue: int, valuesByName: array<string, int>}> $enumIndex
+     */
+    private static function resolveEnumDefault(
+        FieldDescriptorProto $field,
+        bool $hasDefault,
+        string $raw,
+        array $enumIndex,
+    ): int {
+        $enumKey = self::normalizeTypeName((string) $field->getTypeName());
+        if ($hasDefault) {
+            $trimmed = trim($raw);
+            if (isset($enumIndex[$enumKey]['valuesByName'][$trimmed])) {
+                return $enumIndex[$enumKey]['valuesByName'][$trimmed];
+            }
+            if (preg_match('/^-?\d+$/', $trimmed) === 1) {
+                return (((int) $trimmed) << 32) >> 32;
+            }
             throw new \RuntimeException(
-                "omnibuf: closed enum '{$full}' (features.enum_type = CLOSED) is not supported in Editions",
+                "omnibuf: unknown enum default '{$raw}' for '{$enumKey}'",
             );
         }
+        if (isset($enumIndex[$enumKey]) && $enumIndex[$enumKey]['isClosed']) {
+            return $enumIndex[$enumKey]['firstValue'];
+        }
+        return 0;
     }
 
     private static function validateExtension(FieldDescriptorProto $ext, string $context): void
@@ -388,42 +585,5 @@ final class EditionResolver
                 "omnibuf: non-option extension '{$name}' extending '{$extendee}' in '{$context}' is not supported in Editions",
             );
         }
-    }
-
-    /**
-     * @param array<string, array{isClosed: bool, valuesByName: array<string, int>}> $enumIndex
-     */
-    private static function isZeroDefault(FieldDescriptorProto $field, array $enumIndex): bool
-    {
-        $raw = (string) $field->getDefaultValue();
-        $type = (int) $field->getType();
-
-        return match ($type) {
-            Type::TYPE_BOOL => $raw === 'false',
-            Type::TYPE_STRING, Type::TYPE_BYTES => $raw === '',
-            Type::TYPE_INT32, Type::TYPE_INT64, Type::TYPE_UINT32, Type::TYPE_UINT64,
-            Type::TYPE_SINT32, Type::TYPE_SINT64, Type::TYPE_FIXED32, Type::TYPE_FIXED64,
-            Type::TYPE_SFIXED32, Type::TYPE_SFIXED64 => $raw === '0' || $raw === '-0',
-            Type::TYPE_FLOAT, Type::TYPE_DOUBLE => is_numeric($raw)
-                && (float) $raw === 0.0
-                && !str_starts_with(ltrim($raw), '-'),
-            Type::TYPE_ENUM => self::isZeroEnumDefault($field, $raw, $enumIndex),
-            default => false,
-        };
-    }
-
-    /**
-     * @param array<string, array{isClosed: bool, valuesByName: array<string, int>}> $enumIndex
-     */
-    private static function isZeroEnumDefault(FieldDescriptorProto $field, string $raw, array $enumIndex): bool
-    {
-        if ($raw === '0') {
-            return true;
-        }
-        $enumKey = self::normalizeTypeName((string) $field->getTypeName());
-        if (!isset($enumIndex[$enumKey])) {
-            return false;
-        }
-        return ($enumIndex[$enumKey]['valuesByName'][$raw] ?? null) === 0;
     }
 }

@@ -9,6 +9,7 @@ use Google\Protobuf\Internal\DescriptorProto;
 use Google\Protobuf\Internal\FeatureSet\FieldPresence;
 use Google\Protobuf\Internal\FieldDescriptor;
 use Google\Protobuf\Internal\FieldDescriptorProto;
+use Google\Protobuf\Internal\FieldDescriptorProto\Label;
 use Google\Protobuf\Internal\FileDescriptorProto;
 use Google\Protobuf\Internal\FileDescriptorSet;
 use Google\Protobuf\Internal\GPBType;
@@ -16,7 +17,6 @@ use Google\Protobuf\Internal\Message;
 use Google\Protobuf\Internal\OneofDescriptorProto;
 use OmniBuf\Codegen\EditionResolver;
 use OmniBuf\Codegen\ResolvedFeatures;
-use OmniBuf\UInt64;
 
 /**
  * Extracts, validates, and caches Protobuf Editions metadata for `protoc --php_out` classes.
@@ -31,17 +31,17 @@ use OmniBuf\UInt64;
  */
 final class ProtobufEditionMetadata
 {
-    /** @var array<class-string<Message>, array{isEditions: bool, explicitPresence: array<int, bool>}> */
+    /** @var array<class-string<Message>, array{isEditions: bool, explicitPresence: array<int, bool>, defaults: array<int, int|float|bool|string>}> */
     private static array $cache = [];
 
     /** @var array<string, list<FileDescriptorProto>> */
     private static array $metadataFileCache = [];
 
     /**
-     * Validates a `Google\Protobuf\Internal\Message` class and returns resolved Editions flags.
+     * Validates a `Google\Protobuf\Internal\Message` class and returns resolved Editions flags and field defaults.
      *
      * @param class-string<Message> $class
-     * @return array{isEditions: bool, explicitPresence: array<int, bool>}
+     * @return array{isEditions: bool, explicitPresence: array<int, bool>, defaults: array<int, int|float|bool|string>}
      */
     public static function forClass(string $class, Descriptor $desc): array
     {
@@ -51,6 +51,7 @@ final class ProtobufEditionMetadata
 
         $isEditions = false;
         $explicitPresence = [];
+        $defaults = [];
         $validatedByFileProto = false;
 
         $metaFiles = self::extractFileDescriptorsForClass($class);
@@ -77,8 +78,13 @@ final class ProtobufEditionMetadata
                 }
                 foreach ($msgProto->getField() as $fp) {
                     /** @var FieldDescriptorProto $fp */
+                    $num = (int) $fp->getNumber();
                     $ff = EditionResolver::resolveFieldFeatures($fp, $msgFeatures, $oneofs);
-                    $explicitPresence[(int) $fp->getNumber()] = EditionResolver::fieldHasExplicitPresence($fp, $ff);
+                    $explicitPresence[$num] = EditionResolver::fieldHasExplicitPresence($fp, $ff);
+                    $protoType = (int) $fp->getType();
+                    if ((int) $fp->getLabel() !== Label::LABEL_REPEATED && !EditionResolver::isMessageType($protoType, $isEditions)) {
+                        $defaults[$num] = EditionResolver::resolveFieldDefault($fp, $enumIndex);
+                    }
                 }
                 $validatedByFileProto = true;
                 break;
@@ -96,7 +102,6 @@ final class ProtobufEditionMetadata
             }
         }
 
-        $fresh = null;
         /** @var array<int, FieldDescriptor> $fields */
         $fields = $desc->getField();
         foreach ($fields as $num => $fd) {
@@ -122,26 +127,13 @@ final class ProtobufEditionMetadata
                     && !$fd->isMap()
                     && ($fd->hasPresence() || $fd->getContainingOneof() !== null || method_exists($class, $hasser));
                 $explicitPresence[(int) $num] = $hasExplicit;
-
-                if (
-                    $hasExplicit
-                    && $gpbType !== GPBType::MESSAGE
-                    && $gpbType !== GPBType::GROUP
-                    && method_exists($class, $hasser)
-                ) {
-                    $fresh ??= new $class();
-                    if (!$fresh->{$hasser}() && !self::isZeroDefaultValue($gpbType, $fresh->{$getter}())) {
-                        throw new \RuntimeException(
-                            "omnibuf: field '{$fieldPath}' has unsupported custom non-zero default value",
-                        );
-                    }
-                }
             }
         }
 
         $entry = [
             'isEditions' => $isEditions,
             'explicitPresence' => $explicitPresence,
+            'defaults' => $defaults,
         ];
         self::$cache[$class] = $entry;
         return $entry;
@@ -415,19 +407,5 @@ final class ProtobufEditionMetadata
             }
         }
         return null;
-    }
-
-    private static function isZeroDefaultValue(int $gpbType, mixed $val): bool
-    {
-        return match ($gpbType) {
-            GPBType::UINT32, GPBType::INT32, GPBType::INT64, GPBType::SINT32, GPBType::SINT64,
-            GPBType::FIXED32, GPBType::SFIXED32, GPBType::SFIXED64, GPBType::ENUM => (int) $val === 0,
-            GPBType::UINT64, GPBType::FIXED64 => (\is_int($val) ? $val : UInt64::fromDecimalString((string) $val)) === 0,
-            GPBType::BOOL => $val === false,
-            GPBType::FLOAT => pack('g', (float) $val) === "\x00\x00\x00\x00",
-            GPBType::DOUBLE => (float) $val === 0.0 && pack('e', (float) $val) === "\x00\x00\x00\x00\x00\x00\x00\x00",
-            GPBType::STRING, GPBType::BYTES => $val === '',
-            default => true,
-        };
     }
 }

@@ -44,6 +44,36 @@ final class Location implements GeneratedMessage
         if ($longitude !== null) { $this->longitude = $longitude; }
     }
 
+    public function getRegion(): string
+    {
+        return $this->region;
+    }
+
+    public function getDatacenter(): string
+    {
+        return $this->datacenter;
+    }
+
+    public function getCity(): string
+    {
+        return $this->city;
+    }
+
+    public function getRack(): int
+    {
+        return $this->rack;
+    }
+
+    public function getLatitude(): float
+    {
+        return $this->latitude;
+    }
+
+    public function getLongitude(): float
+    {
+        return $this->longitude;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

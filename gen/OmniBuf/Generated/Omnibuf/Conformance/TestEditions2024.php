@@ -151,6 +151,154 @@ final class TestEditions2024 implements GeneratedMessage
         return $this;
     }
 
+    public function hasExplicitInt(): bool
+    {
+        return $this->explicitInt !== null;
+    }
+
+    public function getExplicitInt(): int
+    {
+        return $this->explicitInt ?? 0;
+    }
+
+    public function hasExplicitBool(): bool
+    {
+        return $this->explicitBool !== null;
+    }
+
+    public function getExplicitBool(): bool
+    {
+        return $this->explicitBool ?? false;
+    }
+
+    public function hasExplicitString(): bool
+    {
+        return $this->explicitString !== null;
+    }
+
+    public function getExplicitString(): string
+    {
+        return $this->explicitString ?? '';
+    }
+
+    public function hasExplicitBytes(): bool
+    {
+        return $this->explicitBytes !== null;
+    }
+
+    public function getExplicitBytes(): string
+    {
+        return $this->explicitBytes ?? '';
+    }
+
+    public function hasExplicitDouble(): bool
+    {
+        return $this->explicitDouble !== null;
+    }
+
+    public function getExplicitDouble(): float
+    {
+        return $this->explicitDouble ?? 0.0;
+    }
+
+    public function hasStatus(): bool
+    {
+        return $this->status !== null;
+    }
+
+    public function getStatus(): int
+    {
+        return $this->status ?? 0;
+    }
+
+    public function getImplicitCount(): int
+    {
+        return $this->implicitCount;
+    }
+
+    public function getImplicitFlag(): bool
+    {
+        return $this->implicitFlag;
+    }
+
+    public function hasChild(): bool
+    {
+        return $this->child !== null;
+    }
+
+    public function getChild(): ?\OmniBuf\Generated\Omnibuf\Conformance\Editions2024Child
+    {
+        return $this->child;
+    }
+
+    public function hasDelimitedChild(): bool
+    {
+        return $this->delimitedChild !== null;
+    }
+
+    public function getDelimitedChild(): ?\OmniBuf\Generated\Omnibuf\Conformance\Editions2024Child
+    {
+        return $this->delimitedChild;
+    }
+
+    /** @return list<int> */
+    public function getPackedVals(): array
+    {
+        return $this->packedVals;
+    }
+
+    /** @return list<int> */
+    public function getExpandedVals(): array
+    {
+        return $this->expandedVals;
+    }
+
+    /** @return array<string, int> */
+    public function getScores(): array
+    {
+        return $this->scores;
+    }
+
+    public function hasChoiceInt(): bool
+    {
+        return $this->choiceInt !== null;
+    }
+
+    public function getChoiceInt(): int
+    {
+        return $this->choiceInt ?? 0;
+    }
+
+    public function hasChoiceText(): bool
+    {
+        return $this->choiceText !== null;
+    }
+
+    public function getChoiceText(): string
+    {
+        return $this->choiceText ?? '';
+    }
+
+    public function hasChoiceFlag(): bool
+    {
+        return $this->choiceFlag !== null;
+    }
+
+    public function getChoiceFlag(): bool
+    {
+        return $this->choiceFlag ?? false;
+    }
+
+    public function hasChoiceChild(): bool
+    {
+        return $this->choiceChild !== null;
+    }
+
+    public function getChoiceChild(): ?\OmniBuf\Generated\Omnibuf\Conformance\Editions2024Child
+    {
+        return $this->choiceChild;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

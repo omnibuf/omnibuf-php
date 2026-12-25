@@ -56,6 +56,51 @@ final class ConformanceRequest implements GeneratedMessage
         if ($testOpaqueSpliceShrink !== null) { $this->testOpaqueSpliceShrink = $testOpaqueSpliceShrink; }
     }
 
+    public function getTestName(): string
+    {
+        return $this->testName;
+    }
+
+    public function getMessageType(): string
+    {
+        return $this->messageType;
+    }
+
+    public function getTier(): int
+    {
+        return $this->tier;
+    }
+
+    public function getRequestedOutputFormat(): int
+    {
+        return $this->requestedOutputFormat;
+    }
+
+    public function getOmnibufPayload(): string
+    {
+        return $this->omnibufPayload;
+    }
+
+    public function getJsonPayload(): string
+    {
+        return $this->jsonPayload;
+    }
+
+    public function getSelfDescribing(): bool
+    {
+        return $this->selfDescribing;
+    }
+
+    public function getTestOpaqueSplice(): bool
+    {
+        return $this->testOpaqueSplice;
+    }
+
+    public function getTestOpaqueSpliceShrink(): bool
+    {
+        return $this->testOpaqueSpliceShrink;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

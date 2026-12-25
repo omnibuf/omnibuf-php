@@ -44,6 +44,36 @@ final class ConformanceResponse implements GeneratedMessage
         if ($jsonPayload !== null) { $this->jsonPayload = $jsonPayload; }
     }
 
+    public function getParseError(): string
+    {
+        return $this->parseError;
+    }
+
+    public function getSerializeError(): string
+    {
+        return $this->serializeError;
+    }
+
+    public function getRuntimeError(): string
+    {
+        return $this->runtimeError;
+    }
+
+    public function getSkipped(): string
+    {
+        return $this->skipped;
+    }
+
+    public function getOmnibufPayload(): string
+    {
+        return $this->omnibufPayload;
+    }
+
+    public function getJsonPayload(): string
+    {
+        return $this->jsonPayload;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

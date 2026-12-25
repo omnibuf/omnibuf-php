@@ -36,6 +36,26 @@ final class AllTypesSubMsg implements GeneratedMessage
         if ($score !== null) { $this->score = $score; }
     }
 
+    public function getId(): int
+    {
+        return $this->id;
+    }
+
+    public function getLabel(): string
+    {
+        return $this->label;
+    }
+
+    public function getFlag(): bool
+    {
+        return $this->flag;
+    }
+
+    public function getScore(): int
+    {
+        return $this->score;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {

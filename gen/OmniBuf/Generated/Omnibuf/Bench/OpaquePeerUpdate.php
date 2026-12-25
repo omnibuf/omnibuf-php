@@ -203,6 +203,14 @@ final class OpaquePeerUpdate
         $this->dirty[8] = $enc->finish();
     }
 
+    public function hasLocation(): bool
+    {
+        if (\array_key_exists(9, $this->dirtyValues)) {
+            return $this->dirtyValues[9] !== null;
+        }
+        return Opaque::locateLast($this->raw, 0, \strlen($this->raw), 9, 12) !== null;
+    }
+
     public function getLocation(): ?\OmniBuf\Generated\Omnibuf\Bench\Location
     {
         if (\array_key_exists(9, $this->dirtyValues)) {

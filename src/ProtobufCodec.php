@@ -46,9 +46,9 @@ final class ProtobufCodec
 
         foreach ($fields as $num => $fd) {
             $getter = (string) $fd->getGetter();
-            $val = $msg->{$getter}();
 
             if ($fd->isMap()) {
+                $val = $msg->{$getter}();
                 /** @var iterable<int|string, mixed> $val */
                 $entries = [];
                 foreach ($val as $k => $v) {
@@ -83,6 +83,7 @@ final class ProtobufCodec
             }
 
             if ($fd->isRepeated()) {
+                $val = $msg->{$getter}();
                 /** @var iterable<mixed> $val */
                 $items = [];
                 foreach ($val as $item) {
@@ -108,10 +109,11 @@ final class ProtobufCodec
             $hasHasser = method_exists($msg, $hasser);
 
             if (self::isMessageGpbType($gpbType, $isEditions)) {
-                if (!$val instanceof Message) {
+                if ($hasHasser && !$msg->{$hasser}()) {
                     continue;
                 }
-                if ($hasHasser && !$msg->{$hasser}()) {
+                $val = $msg->{$getter}();
+                if (!$val instanceof Message) {
                     continue;
                 }
                 $subDesc = self::descriptorFor($val::class);
@@ -122,11 +124,9 @@ final class ProtobufCodec
                 continue;
             }
 
-            if ($val === null) {
-                continue;
-            }
-
-            // Preserve explicit presence for Editions EXPLICIT, proto3 optional, and oneof fields
+            // Preserve explicit presence for Editions EXPLICIT, proto3 optional, and oneof fields.
+            // Check presence BEFORE invoking $getter() so absent fields with custom defaults
+            // (including special floats like inf/-inf/nan in protoc --php_out) are skipped cleanly.
             $hasExplicitPresence = $explicitPresenceMap[$num]
                 ?? ($fd->hasPresence() || $fd->getContainingOneof() !== null || $hasHasser);
 
@@ -134,8 +134,15 @@ final class ProtobufCodec
                 if ($hasHasser && !$msg->{$hasser}()) {
                     continue;
                 }
-            } elseif (self::isZeroScalar($gpbType, $val)) {
-                continue;
+                $val = $msg->{$getter}();
+                if ($val === null) {
+                    continue;
+                }
+            } else {
+                $val = $msg->{$getter}();
+                if ($val === null || self::isZeroScalar($gpbType, $val)) {
+                    continue;
+                }
             }
 
             self::writeScalarField($enc, $num, $gpbType, $val);
@@ -318,8 +325,53 @@ final class ProtobufCodec
     }
 
     /**
+     * Returns the resolved field value for a Tier 2 `Google\Protobuf\Internal\Message`,
+     * resolving absent explicit-presence scalar and enum fields to their descriptor-declared
+     * defaults (including `-0.0`, `INF`, `-INF`, `NAN`, unescaped `bytes`, oneof defaults,
+     * and closed-enum first-enumerator defaults).
+     */
+    public static function getFieldValue(Message $msg, int $fieldNumber): mixed
+    {
+        $desc = self::descriptorFor($msg::class);
+        $meta = self::validateClassMetadata($msg::class, $desc, false);
+        /** @var ?FieldDescriptor $fd */
+        $fd = $desc->getFieldByNumber($fieldNumber);
+        if ($fd === null) {
+            return null;
+        }
+        $getter = (string) $fd->getGetter();
+        $hasser = 'has' . substr($getter, 3);
+        $gpbType = (int) $fd->getType();
+
+        if (!$fd->isRepeated() && !$fd->isMap() && !self::isMessageGpbType($gpbType, $meta['isEditions'])) {
+            $hasHasser = method_exists($msg, $hasser);
+            $hasExplicit = $meta['explicitPresence'][$fieldNumber]
+                ?? ($fd->hasPresence() || $fd->getContainingOneof() !== null || $hasHasser);
+            if ($hasExplicit && $hasHasser && !$msg->{$hasser}() && \array_key_exists($fieldNumber, $meta['defaults'])) {
+                return $meta['defaults'][$fieldNumber];
+            }
+        }
+
+        return $msg->{$getter}();
+    }
+
+    /**
+     * Returns the descriptor-declared default value for a singular scalar or enum field,
+     * or null if the field is a message, repeated, map, or unknown.
+     *
+     * @param class-string<Message>|Message $target
+     */
+    public static function defaultValue(string|Message $target, int $fieldNumber): int|float|bool|string|null
+    {
+        $class = \is_string($target) ? $target : $target::class;
+        $desc = self::descriptorFor($class);
+        $meta = self::validateClassMetadata($class, $desc, false);
+        return $meta['defaults'][$fieldNumber] ?? null;
+    }
+
+    /**
      * @param class-string<Message> $class
-     * @return array{isEditions: bool, explicitPresence: array<int, bool>}
+     * @return array{isEditions: bool, explicitPresence: array<int, bool>, defaults: array<int, int|float|bool|string>}
      */
     private static function validateClassMetadata(string $class, Descriptor $desc, bool $forDecode): array
     {

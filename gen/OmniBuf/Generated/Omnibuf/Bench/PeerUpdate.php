@@ -67,6 +67,74 @@ final class PeerUpdate implements GeneratedMessage
         if ($sequence !== null) { $this->sequence = $sequence; }
     }
 
+    public function getAsn(): int
+    {
+        return $this->asn;
+    }
+
+    public function getRouterId(): string
+    {
+        return $this->routerId;
+    }
+
+    public function getActive(): bool
+    {
+        return $this->active;
+    }
+
+    public function getUptimeSec(): int
+    {
+        return $this->uptimeSec;
+    }
+
+    public function getRssiDbm(): int
+    {
+        return $this->rssiDbm;
+    }
+
+    public function getCpuLoad(): float
+    {
+        return $this->cpuLoad;
+    }
+
+    /** @return list<string> */
+    public function getTags(): array
+    {
+        return $this->tags;
+    }
+
+    /** @return list<int> */
+    public function getPrefixes(): array
+    {
+        return $this->prefixes;
+    }
+
+    public function hasLocation(): bool
+    {
+        return $this->location !== null;
+    }
+
+    public function getLocation(): ?\OmniBuf\Generated\Omnibuf\Bench\Location
+    {
+        return $this->location;
+    }
+
+    public function hasNeighbors(): bool
+    {
+        return $this->neighbors !== null;
+    }
+
+    /** @return list<\OmniBuf\Generated\Omnibuf\Bench\Neighbor> */
+    public function getNeighbors(): array
+    {
+        return $this->neighbors;
+    }
+
+    public function getSequence(): int
+    {
+        return $this->sequence;
+    }
+
     public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
     {
         if (!$selfDescribing) {
