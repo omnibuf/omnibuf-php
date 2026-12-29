@@ -48,10 +48,11 @@ jobs:
       - name: Run full CI suite
         run: just ci
 
-  build-ext:
+  build-ext-linux:
     name: Build ext-omnibuf (PHP ${{ matrix.php }} · ${{ matrix.platform.target }})
     needs: verify
     if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -61,8 +62,6 @@ jobs:
             target: linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
-          - os: macos-15
-            target: darwin-arm64
     runs-on: ${{ matrix.platform.os }}
     steps:
       - name: Checkout repository
@@ -79,13 +78,14 @@ jobs:
 
       - name: Build ext-omnibuf
         run: |
-          (cd ext/rust && cargo build --release)
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if (cd ext/rust && cargo build --release); then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
           mkdir -p ext/modules
-          if [ -f ext/rust/target/release/libomnibuf.dylib ]; then
-            cp ext/rust/target/release/libomnibuf.dylib ext/modules/omnibuf.so
-          else
-            cp ext/rust/target/release/libomnibuf.so ext/modules/omnibuf.so
-          fi
+          cp ext/rust/target/release/libomnibuf.so ext/modules/omnibuf.so
           php -d extension=ext/modules/omnibuf.so -m | grep -i "^omnibuf$"
 
       - name: Package release archive
@@ -93,11 +93,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           ARCHIVE="ext-omnibuf-${TAG}-php${{ matrix.php }}-${{ matrix.platform.target }}.tar.gz"
           tar -czf "${ARCHIVE}" -C ext/modules omnibuf.so
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
-          else
-            shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256"
-          fi
+          sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
@@ -107,10 +103,95 @@ jobs:
             ext-omnibuf-*.tar.gz
             ext-omnibuf-*.tar.gz.sha256
 
+  build-ext-macos:
+    name: Build ext-omnibuf (PHP 8.3/8.4/8.5 · darwin-arm64)
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 35
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: none
+
+      - name: Build and package ext-omnibuf (PHP 8.3)
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if (cd ext/rust && cargo build --release); then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
+          mkdir -p ext/modules dist-macos
+          cp ext/rust/target/release/libomnibuf.dylib ext/modules/omnibuf.so
+          php -d extension=ext/modules/omnibuf.so -m | grep -i "^omnibuf$"
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="dist-macos/ext-omnibuf-${TAG}-php8.3-darwin-arm64.tar.gz"
+          tar -czf "${ARCHIVE}" -C ext/modules omnibuf.so
+          (cd dist-macos && shasum -a 256 "$(basename "${ARCHIVE}")" > "$(basename "${ARCHIVE}").sha256")
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: none
+
+      - name: Build and package ext-omnibuf (PHP 8.4)
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if (cd ext/rust && cargo clean -p omnibuf -p ext-php-rs && cargo build --release); then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
+          cp ext/rust/target/release/libomnibuf.dylib ext/modules/omnibuf.so
+          php -d extension=ext/modules/omnibuf.so -m | grep -i "^omnibuf$"
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="dist-macos/ext-omnibuf-${TAG}-php8.4-darwin-arm64.tar.gz"
+          tar -czf "${ARCHIVE}" -C ext/modules omnibuf.so
+          (cd dist-macos && shasum -a 256 "$(basename "${ARCHIVE}")" > "$(basename "${ARCHIVE}").sha256")
+
+      - name: Setup PHP 8.5
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          tools: none
+
+      - name: Build and package ext-omnibuf (PHP 8.5)
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if (cd ext/rust && cargo clean -p omnibuf -p ext-php-rs && cargo build --release); then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep $((attempt * 10))
+          done
+          cp ext/rust/target/release/libomnibuf.dylib ext/modules/omnibuf.so
+          php -d extension=ext/modules/omnibuf.so -m | grep -i "^omnibuf$"
+          TAG="${GITHUB_REF_NAME}"
+          ARCHIVE="dist-macos/ext-omnibuf-${TAG}-php8.5-darwin-arm64.tar.gz"
+          tar -czf "${ARCHIVE}" -C ext/modules omnibuf.so
+          (cd dist-macos && shasum -a 256 "$(basename "${ARCHIVE}")" > "$(basename "${ARCHIVE}").sha256")
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ext-omnibuf-darwin-arm64
+          path: |
+            dist-macos/ext-omnibuf-*.tar.gz
+            dist-macos/ext-omnibuf-*.tar.gz.sha256
+
   release:
     name: Publish GitHub Release & Notify Packagist
-    needs: [verify, build-ext]
-    if: always() && needs.verify.result == 'success' && (needs.build-ext.result == 'success' || needs.build-ext.result == 'skipped')
+    needs: [verify, build-ext-linux, build-ext-macos]
+    if: always() && needs.verify.result == 'success' && (needs.build-ext-linux.result == 'success' || needs.build-ext-linux.result == 'skipped') && (needs.build-ext-macos.result == 'success' || needs.build-ext-macos.result == 'skipped')
     runs-on: ubuntu-26.04
     permissions:
       contents: write
