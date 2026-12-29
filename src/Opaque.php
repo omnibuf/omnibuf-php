@@ -31,6 +31,11 @@ final class Opaque
 
         while ($pos < $end) {
             [$fieldNum, $wt] = Wire::decodeTag($buf, $pos, $end);
+            if ($fieldNum === 0) {
+                [$bStart, $bEnd] = Wire::readLenRange($buf, $pos, $end, 0);
+                SchemaMeta::decodeRange($buf, $bStart, $bEnd, 1, Wire::MAX_NESTING_DEPTH, Wire::DEFAULT_MAX_ELEMENTS);
+                continue;
+            }
             $valStart = $pos;
             Wire::fastSkipValue($buf, $pos, $end, $wt);
             if ($fieldNum === $targetField) {
@@ -57,6 +62,11 @@ final class Opaque
         $ranges = [];
         while ($pos < $end) {
             [$fieldNum, $wt] = Wire::decodeTag($buf, $pos, $end);
+            if ($fieldNum === 0) {
+                [$bStart, $bEnd] = Wire::readLenRange($buf, $pos, $end, 0);
+                SchemaMeta::decodeRange($buf, $bStart, $bEnd, 1, Wire::MAX_NESTING_DEPTH, Wire::DEFAULT_MAX_ELEMENTS);
+                continue;
+            }
             if ($fieldNum === $targetField && $wt === $expectedWireType) {
                 $ranges[] = Wire::readLenRange($buf, $pos, $end, $minLen);
                 continue;
@@ -78,6 +88,11 @@ final class Opaque
         $ranges = [];
         while ($pos < $end) {
             [$fieldNum, $wt] = Wire::decodeTag($buf, $pos, $end);
+            if ($fieldNum === 0) {
+                [$bStart, $bEnd] = Wire::readLenRange($buf, $pos, $end, 0);
+                SchemaMeta::decodeRange($buf, $bStart, $bEnd, 1, Wire::MAX_NESTING_DEPTH, Wire::DEFAULT_MAX_ELEMENTS);
+                continue;
+            }
             $valStart = $pos;
             Wire::fastSkipValue($buf, $pos, $end, $wt);
             if ($fieldNum === $targetField && $wt === $expectedWireType) {
@@ -109,6 +124,11 @@ final class Opaque
         while ($pos < $end) {
             $fieldStart = $pos;
             [$fieldNum, $wt] = Wire::decodeTag($buf, $pos, $end);
+            if ($fieldNum === 0) {
+                [$bStart, $bEnd] = Wire::readLenRange($buf, $pos, $end, 0);
+                SchemaMeta::decodeRange($buf, $bStart, $bEnd, 1, Wire::MAX_NESTING_DEPTH, Wire::DEFAULT_MAX_ELEMENTS);
+                continue;
+            }
             Wire::fastSkipValue($buf, $pos, $end, $wt);
             if (!isset($members[$fieldNum])) {
                 continue;
@@ -451,9 +471,27 @@ final class Opaque
         }
         $merged = '';
         foreach ($ranges as [$s, $e]) {
+            self::validateSegmentFraming($buf, $s, $e);
             $merged .= substr($buf, $s, $e - $s);
         }
         return $merged;
+    }
+
+    /**
+     * Validates that `$buf[$start..$end]` contains self-contained field framing within its own `ByteLen` boundary.
+     */
+    private static function validateSegmentFraming(string $buf, int $start, int $end): void
+    {
+        $pos = $start;
+        while ($pos < $end) {
+            [$fieldNum, $wt] = Wire::decodeTag($buf, $pos, $end);
+            if ($fieldNum === 0) {
+                [$bStart, $bEnd] = Wire::readLenRange($buf, $pos, $end, 0);
+                SchemaMeta::decodeRange($buf, $bStart, $bEnd, 1, Wire::MAX_NESTING_DEPTH, Wire::DEFAULT_MAX_ELEMENTS);
+                continue;
+            }
+            Wire::skipValue($buf, $pos, $end, $wt);
+        }
     }
 
     /**

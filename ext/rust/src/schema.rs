@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ext_php_rs::ffi::{ZEND_ACC_STATIC, zend_property_info, zend_string};
 use ext_php_rs::prelude::*;
@@ -158,11 +159,19 @@ impl SchemaDef {
 }
 
 thread_local! {
-    static SCHEMAS: RefCell<Vec<SchemaDef>> = const { RefCell::new(Vec::new()) };
+    static SCHEMAS: RefCell<Vec<Rc<SchemaDef>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn with_schemas<R>(f: impl FnOnce(&[SchemaDef]) -> R) -> R {
-    SCHEMAS.with(|cell| f(&cell.borrow()))
+pub fn get_schema(schema_id: usize) -> Option<Rc<SchemaDef>> {
+    SCHEMAS.with(|cell| cell.borrow().get(schema_id).cloned())
+}
+
+pub fn clear_schemas() {
+    SCHEMAS.with(|cell| {
+        if let Ok(mut list) = cell.try_borrow_mut() {
+            list.clear();
+        }
+    });
 }
 
 fn precompute_tag(number: u32, wt: u8) -> ([u8; 9], u8) {
@@ -323,7 +332,7 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
     SCHEMAS.with(|cell| {
         let mut list = cell.borrow_mut();
         let id = list.len();
-        list.push(def);
+        list.push(Rc::new(def));
         Ok(id as i64)
     })
 }

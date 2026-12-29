@@ -3,13 +3,17 @@ use ext_php_rs::convert::IntoZval;
 use ext_php_rs::ffi::ext_php_rs_set_known_valid_utf8;
 use ext_php_rs::prelude::*;
 use ext_php_rs::types::{ArrayKey, ZendHashTable, ZendObject, ZendStr, Zval};
-use omnibuf_core::field0::validate_field0;
+use ext_php_rs::zend::ExecutorGlobals;
 use omnibuf_core::wire::{
-    WIRE_BOOL_FALSE, WIRE_BOOL_TRUE, decode_varint, decode_zigzag, read_tag_at, validate_value,
+    MAX_FIELD_NUMBER, MAX_NESTING_DEPTH, WIRE_ARRAY, WIRE_BOOL_FALSE, WIRE_BOOL_TRUE, WIRE_BYTES,
+    WIRE_EXTENDED, WIRE_FIXED32, WIRE_FIXED64, WIRE_FLOAT32, WIRE_FLOAT64, WIRE_MAP, WIRE_SFIXED32,
+    WIRE_SFIXED64, WIRE_STRING, WIRE_SUB_MSG, WIRE_UINT, decode_varint, decode_zigzag,
+    fast_skip_value, parse_array_header, parse_map_header, read_len_slice, read_str_slice,
+    read_tag_at,
 };
 
 use crate::decode_exception;
-use crate::schema::{ElemKind, FieldDef, FieldKind, ScalarKind, SchemaDef, with_schemas};
+use crate::schema::{ElemKind, FieldDef, FieldKind, ScalarKind, get_schema};
 
 #[inline]
 fn set_field_zval(obj: &mut ZendObject, f: &FieldDef, mut value: Zval) -> PhpResult<()> {
@@ -22,26 +26,37 @@ fn set_field_zval(obj: &mut ZendObject, f: &FieldDef, mut value: Zval) -> PhpRes
         unsafe {
             write_fn(obj, name_ptr, &raw mut value, std::ptr::null_mut());
         }
+        if ExecutorGlobals::has_exception() {
+            return Err(PhpException::from_message(String::new()));
+        }
         return Ok(());
     }
-    obj.set_property(&f.prop, value)
-        .map_err(|_| decode_exception("omnibuf: failed to set property"))
+    let res = obj.set_property(&f.prop, value);
+    if ExecutorGlobals::has_exception() {
+        return Err(PhpException::from_message(String::new()));
+    }
+    res.map_err(|_| decode_exception("omnibuf: failed to set property"))
 }
 
 #[inline]
-fn read_field_zval_for_merge<'a>(obj: &'a ZendObject, f: &FieldDef) -> Option<&'a Zval> {
+fn read_field_zval_for_merge<'a>(obj: &'a ZendObject, f: &FieldDef) -> PhpResult<Option<&'a Zval>> {
     if let Some(offset) = f.prop_offset {
-        // SAFETY: `obj` was constructed from `schema.ce`, and `offset` is a non-static slot.
+        // SAFETY: `obj` was verified against `schema.ce`, and `offset` is a non-static slot.
         let zval =
             unsafe { &*((obj as *const ZendObject as *const u8).add(offset) as *const Zval) };
         if zval.get_type() == ext_php_rs::flags::DataType::Undef {
-            return None;
+            return Ok(None);
         }
-        return Some(zval.dereference());
+        return Ok(Some(zval.dereference()));
     }
-    obj.get_property::<&Zval>(&f.prop)
+    let val = obj
+        .get_property::<&Zval>(&f.prop)
         .ok()
-        .map(Zval::dereference)
+        .map(Zval::dereference);
+    if ExecutorGlobals::has_exception() {
+        return Err(PhpException::from_message(String::new()));
+    }
+    Ok(val)
 }
 
 struct DecodeLimits {
@@ -70,6 +85,12 @@ fn read_varint_at(raw: &[u8], pos: &mut usize) -> PhpResult<u64> {
     Ok(v)
 }
 
+#[inline]
+fn read_len_usize(raw: &[u8], pos: &mut usize) -> PhpResult<usize> {
+    let v = read_varint_at(raw, pos)?;
+    usize::try_from(v).map_err(|_| decode_exception("omnibuf: length overflow"))
+}
+
 fn read_bytes_slice<'a>(raw: &'a [u8], pos: &mut usize, len: usize) -> PhpResult<&'a [u8]> {
     let end = pos
         .checked_add(len)
@@ -80,6 +101,287 @@ fn read_bytes_slice<'a>(raw: &'a [u8], pos: &mut usize, len: usize) -> PhpResult
     let slice = &raw[*pos..end];
     *pos = end;
     Ok(slice)
+}
+
+#[inline]
+fn collection_fixed_width(wt: u8) -> usize {
+    match wt {
+        WIRE_BOOL_FALSE => 1,
+        WIRE_FIXED32 | WIRE_SFIXED32 | WIRE_FLOAT32 => 4,
+        WIRE_FIXED64 | WIRE_SFIXED64 | WIRE_FLOAT64 => 8,
+        _ => 0,
+    }
+}
+
+fn validate_schema_meta_with_limits(
+    data: &[u8],
+    depth: usize,
+    limits: &mut DecodeLimits,
+) -> PhpResult<()> {
+    if depth > limits.max_depth {
+        return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+    }
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some((fnum, wt, next)) = read_tag_at(data, pos) else {
+            return Err(decode_exception("omnibuf: malformed Field #0 tag"));
+        };
+        pos = next;
+        match fnum {
+            0 => {
+                return Err(decode_exception(
+                    "omnibuf: invalid nested Field #0 inside SchemaMeta",
+                ));
+            }
+            1 => {
+                if wt != WIRE_STRING {
+                    return Err(decode_exception(
+                        "omnibuf: SchemaMeta field #1 must be WireString",
+                    ));
+                }
+                let (_, end) = read_str_slice(data, pos)
+                    .map_err(|_| decode_exception("omnibuf: malformed SchemaMeta type_name"))?;
+                pos = end;
+            }
+            2 => {
+                if wt != WIRE_MAP {
+                    return Err(decode_exception(
+                        "omnibuf: SchemaMeta field #2 must be WireMap",
+                    ));
+                }
+                if depth + 1 > limits.max_depth {
+                    return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+                }
+                let (body, end) = read_len_slice(data, pos, 3)
+                    .map_err(|_| decode_exception("omnibuf: malformed SchemaMeta fields map"))?;
+                pos = end;
+                let (key_wt, val_wt, count, mut p) = parse_map_header(body)
+                    .ok_or_else(|| decode_exception("omnibuf: invalid SchemaMeta fields header"))?;
+                if key_wt != WIRE_UINT || val_wt != WIRE_STRING {
+                    return Err(decode_exception(
+                        "omnibuf: invalid SchemaMeta fields key/val types",
+                    ));
+                }
+                limits.consume(count)?;
+                for _ in 0..count {
+                    let (k64, kn) = decode_varint(&body[p..])
+                        .ok_or_else(|| decode_exception("omnibuf: truncated SchemaMeta key"))?;
+                    if k64 == 0 || k64 > MAX_FIELD_NUMBER {
+                        return Err(decode_exception(
+                            "omnibuf: SchemaMeta field number out of range",
+                        ));
+                    }
+                    p += kn;
+                    let (_, next_p) = read_str_slice(body, p)
+                        .map_err(|_| decode_exception("omnibuf: invalid SchemaMeta field name"))?;
+                    p = next_p;
+                }
+                if p != body.len() {
+                    return Err(decode_exception(
+                        "omnibuf: trailing bytes in SchemaMeta fields",
+                    ));
+                }
+            }
+            3 => {
+                if wt != WIRE_MAP {
+                    return Err(decode_exception(
+                        "omnibuf: SchemaMeta field #3 must be WireMap",
+                    ));
+                }
+                if depth + 1 > limits.max_depth {
+                    return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+                }
+                let (body, end) = read_len_slice(data, pos, 3)
+                    .map_err(|_| decode_exception("omnibuf: malformed SchemaMeta children map"))?;
+                pos = end;
+                let (key_wt, val_wt, count, mut p) = parse_map_header(body).ok_or_else(|| {
+                    decode_exception("omnibuf: invalid SchemaMeta children header")
+                })?;
+                if key_wt != WIRE_UINT || val_wt != WIRE_SUB_MSG {
+                    return Err(decode_exception(
+                        "omnibuf: invalid SchemaMeta children key/val types",
+                    ));
+                }
+                limits.consume(count)?;
+                for _ in 0..count {
+                    let (k64, kn) = decode_varint(&body[p..]).ok_or_else(|| {
+                        decode_exception("omnibuf: truncated SchemaMeta child key")
+                    })?;
+                    if k64 == 0 || k64 > MAX_FIELD_NUMBER {
+                        return Err(decode_exception(
+                            "omnibuf: SchemaMeta child field number out of range",
+                        ));
+                    }
+                    p += kn;
+                    let (child_bytes, next_p) = read_len_slice(body, p, 0).map_err(|_| {
+                        decode_exception("omnibuf: truncated SchemaMeta child entry")
+                    })?;
+                    validate_schema_meta_with_limits(child_bytes, depth + 2, limits)?;
+                    p = next_p;
+                }
+                if p != body.len() {
+                    return Err(decode_exception(
+                        "omnibuf: trailing bytes in SchemaMeta children",
+                    ));
+                }
+            }
+            _ => {
+                pos = validate_value_with_limits(data, pos, wt, depth, limits)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_field0_with_limits(
+    data: &[u8],
+    pos: usize,
+    depth: usize,
+    limits: &mut DecodeLimits,
+) -> PhpResult<usize> {
+    let (body, next_pos) = read_len_slice(data, pos, 0)
+        .map_err(|_| decode_exception("omnibuf: malformed Field #0"))?;
+    validate_schema_meta_with_limits(body, depth + 1, limits)?;
+    Ok(next_pos)
+}
+
+fn validate_message_with_limits(
+    data: &[u8],
+    depth: usize,
+    limits: &mut DecodeLimits,
+) -> PhpResult<()> {
+    if depth > limits.max_depth {
+        return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+    }
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let Some((fnum, wt, next)) = read_tag_at(data, pos) else {
+            return Err(decode_exception(
+                "omnibuf: malformed tag in unknown message",
+            ));
+        };
+        pos = next;
+        if fnum == 0 {
+            if wt != WIRE_SUB_MSG {
+                return Err(decode_exception("omnibuf: Field #0 must be WireSubMsg"));
+            }
+            pos = validate_field0_with_limits(data, pos, depth, limits)?;
+        } else {
+            pos = validate_value_with_limits(data, pos, wt, depth, limits)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_collection_entry_with_limits(
+    body: &[u8],
+    pos: usize,
+    wt: u8,
+    depth: usize,
+    limits: &mut DecodeLimits,
+) -> PhpResult<usize> {
+    if wt == WIRE_BOOL_FALSE {
+        let b = *body
+            .get(pos)
+            .ok_or_else(|| decode_exception("omnibuf: truncated bool in container"))?;
+        if b > 1 {
+            return Err(decode_exception("omnibuf: invalid bool byte in container"));
+        }
+        return Ok(pos + 1);
+    }
+    validate_value_with_limits(body, pos, wt, depth, limits)
+}
+
+fn validate_value_with_limits(
+    data: &[u8],
+    pos: usize,
+    wt: u8,
+    depth: usize,
+    limits: &mut DecodeLimits,
+) -> PhpResult<usize> {
+    if depth > limits.max_depth {
+        return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+    }
+    if pos > data.len() {
+        return Err(decode_exception("omnibuf: offset out of bounds"));
+    }
+    match wt {
+        WIRE_STRING => {
+            let (_, end) = read_str_slice(data, pos)
+                .map_err(|_| decode_exception("omnibuf: invalid UTF-8 string"))?;
+            Ok(end)
+        }
+        WIRE_BYTES => {
+            let (_, end) = read_len_slice(data, pos, 0)
+                .map_err(|_| decode_exception("omnibuf: malformed unknown bytes"))?;
+            Ok(end)
+        }
+        WIRE_SUB_MSG => {
+            let (body, end) = read_len_slice(data, pos, 0)
+                .map_err(|_| decode_exception("omnibuf: malformed unknown submessage"))?;
+            validate_message_with_limits(body, depth + 1, limits)?;
+            Ok(end)
+        }
+        WIRE_ARRAY => {
+            if depth + 1 > limits.max_depth {
+                return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+            }
+            let (body, end) = read_len_slice(data, pos, 2)
+                .map_err(|_| decode_exception("omnibuf: malformed unknown array"))?;
+            let (elem_wt, count, mut p) = parse_array_header(body)
+                .ok_or_else(|| decode_exception("omnibuf: invalid unknown WireArray header"))?;
+            limits.consume(count)?;
+            match elem_wt {
+                WIRE_BOOL_FALSE => {
+                    if body[p..].iter().any(|&b| b > 1) {
+                        return Err(decode_exception("omnibuf: invalid bool byte in array"));
+                    }
+                }
+                WIRE_FIXED32 | WIRE_SFIXED32 | WIRE_FLOAT32 | WIRE_FIXED64 | WIRE_SFIXED64
+                | WIRE_FLOAT64 => {}
+                _ => {
+                    for _ in 0..count {
+                        p = validate_collection_entry_with_limits(
+                            body,
+                            p,
+                            elem_wt,
+                            depth + 1,
+                            limits,
+                        )?;
+                    }
+                    if p != body.len() {
+                        return Err(decode_exception("omnibuf: trailing bytes in WireArray"));
+                    }
+                }
+            }
+            Ok(end)
+        }
+        WIRE_MAP => {
+            if depth + 1 > limits.max_depth {
+                return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+            }
+            let (body, end) = read_len_slice(data, pos, 3)
+                .map_err(|_| decode_exception("omnibuf: malformed unknown map"))?;
+            let (key_wt, val_wt, count, mut p) = parse_map_header(body)
+                .ok_or_else(|| decode_exception("omnibuf: invalid unknown WireMap header"))?;
+            limits.consume(count)?;
+            for _ in 0..count {
+                p = validate_collection_entry_with_limits(body, p, key_wt, depth + 1, limits)?;
+                p = validate_collection_entry_with_limits(body, p, val_wt, depth + 1, limits)?;
+            }
+            if p != body.len() {
+                return Err(decode_exception("omnibuf: trailing bytes in WireMap"));
+            }
+            Ok(end)
+        }
+        WIRE_EXTENDED => {
+            let (_, end) = read_len_slice(data, pos, 1)
+                .map_err(|_| decode_exception("omnibuf: malformed unknown extended value"))?;
+            Ok(end)
+        }
+        _ => fast_skip_value(data, pos, wt)
+            .ok_or_else(|| decode_exception("omnibuf: malformed unknown field")),
+    }
 }
 
 fn read_scalar_zval(raw: &[u8], pos: &mut usize, kind: ScalarKind) -> PhpResult<Zval> {
@@ -138,7 +440,7 @@ fn read_scalar_zval(raw: &[u8], pos: &mut usize, kind: ScalarKind) -> PhpResult<
             v.into_zval(false)
         }
         ScalarKind::String => {
-            let len = read_varint_at(raw, pos)? as usize;
+            let len = read_len_usize(raw, pos)?;
             let bytes = read_bytes_slice(raw, pos, len)?;
             if std::str::from_utf8(bytes).is_err() {
                 return Err(decode_exception("omnibuf: invalid UTF-8 string"));
@@ -150,7 +452,7 @@ fn read_scalar_zval(raw: &[u8], pos: &mut usize, kind: ScalarKind) -> PhpResult<
             return Ok(zv);
         }
         ScalarKind::Bytes => {
-            let len = read_varint_at(raw, pos)? as usize;
+            let len = read_len_usize(raw, pos)?;
             let bytes = read_bytes_slice(raw, pos, len)?;
             let zs = ZendStr::new(bytes, false);
             let mut zv = Zval::new();
@@ -164,7 +466,7 @@ fn read_scalar_zval(raw: &[u8], pos: &mut usize, kind: ScalarKind) -> PhpResult<
 fn read_map_key<'a>(raw: &'a [u8], pos: &mut usize, kind: ScalarKind) -> PhpResult<ArrayKey<'a>> {
     match kind {
         ScalarKind::String => {
-            let len = read_varint_at(raw, pos)? as usize;
+            let len = read_len_usize(raw, pos)?;
             let bytes = read_bytes_slice(raw, pos, len)?;
             let s = std::str::from_utf8(bytes)
                 .map_err(|_| decode_exception("omnibuf: invalid UTF-8 map key"))?;
@@ -216,7 +518,6 @@ fn read_map_key<'a>(raw: &'a [u8], pos: &mut usize, kind: ScalarKind) -> PhpResu
 fn read_elem_zval(
     raw: &[u8],
     pos: &mut usize,
-    schemas: &[SchemaDef],
     elem: ElemKind,
     depth: usize,
     limits: &mut DecodeLimits,
@@ -224,9 +525,9 @@ fn read_elem_zval(
     match elem {
         ElemKind::Scalar(s) => read_scalar_zval(raw, pos, s),
         ElemKind::SubMsg(sub_id) => {
-            let len = read_varint_at(raw, pos)? as usize;
+            let len = read_len_usize(raw, pos)?;
             let body = read_bytes_slice(raw, pos, len)?;
-            let obj = decode_new_object(body, schemas, sub_id, depth + 1, limits)?;
+            let obj = decode_new_object(body, sub_id, depth + 1, limits)?;
             obj.into_zval(false)
                 .map_err(|_| decode_exception("omnibuf: failed to convert submessage object"))
         }
@@ -235,7 +536,6 @@ fn read_elem_zval(
 
 fn decode_into_object(
     raw: &[u8],
-    schemas: &[SchemaDef],
     schema_id: usize,
     obj: &mut ZendObject,
     depth: usize,
@@ -244,9 +544,11 @@ fn decode_into_object(
     if depth > limits.max_depth {
         return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
     }
-    let schema = schemas
-        .get(schema_id)
-        .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+    let schema =
+        get_schema(schema_id).ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+    if !std::ptr::eq(obj.ce as *const _, schema.ce as *const _) {
+        return Err(decode_exception("omnibuf: target object class mismatch"));
+    }
 
     let mut pos = 0usize;
     while pos < raw.len() {
@@ -256,17 +558,15 @@ fn decode_into_object(
         pos = next;
 
         if field_num == 0 {
-            if wt != omnibuf_core::wire::WIRE_SUB_MSG {
+            if wt != WIRE_SUB_MSG {
                 return Err(decode_exception("omnibuf: Field #0 must be WireSubMsg"));
             }
-            pos = validate_field0(raw, pos, depth)
-                .map_err(|_| decode_exception("omnibuf: malformed Field #0"))?;
+            pos = validate_field0_with_limits(raw, pos, depth, limits)?;
             continue;
         }
 
         let Some(fidx) = schema.field_index(field_num) else {
-            pos = validate_value(raw, pos, wt, depth)
-                .map_err(|_| decode_exception("omnibuf: malformed unknown field"))?;
+            pos = validate_value_with_limits(raw, pos, wt, depth, limits)?;
             continue;
         };
 
@@ -279,15 +579,13 @@ fn decode_into_object(
                     .map_err(|_| decode_exception("omnibuf: failed to build bool zval"))?;
                 set_field_zval(obj, f, zval)?;
             } else {
-                pos = validate_value(raw, pos, wt, depth)
-                    .map_err(|_| decode_exception("omnibuf: malformed mismatched field"))?;
+                pos = validate_value_with_limits(raw, pos, wt, depth, limits)?;
             }
             continue;
         }
 
         if wt != f.kind.wire_type() {
-            pos = validate_value(raw, pos, wt, depth)
-                .map_err(|_| decode_exception("omnibuf: malformed mismatched field"))?;
+            pos = validate_value_with_limits(raw, pos, wt, depth, limits)?;
             continue;
         }
 
@@ -297,17 +595,24 @@ fn decode_into_object(
                 set_field_zval(obj, f, zval)?;
             }
             FieldKind::SubMsg(sub_id) => {
-                let len = read_varint_at(raw, &mut pos)? as usize;
+                let len = read_len_usize(raw, &mut pos)?;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
-                if let Some(existing_zval) = read_field_zval_for_merge(obj, f)
+                let sub_schema = get_schema(sub_id)
+                    .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                let mut merged = false;
+                if let Some(existing_zval) = read_field_zval_for_merge(obj, f)?
                     && existing_zval.is_object()
                 {
                     let mut cloned = existing_zval.shallow_clone();
-                    if let Some(existing_obj) = cloned.object_mut() {
-                        decode_into_object(body, schemas, sub_id, existing_obj, depth + 1, limits)?;
+                    if let Some(existing_obj) = cloned.object_mut()
+                        && std::ptr::eq(existing_obj.ce as *const _, sub_schema.ce as *const _)
+                    {
+                        decode_into_object(body, sub_id, existing_obj, depth + 1, limits)?;
+                        merged = true;
                     }
-                } else {
-                    let sub_obj = decode_new_object(body, schemas, sub_id, depth + 1, limits)?;
+                }
+                if !merged {
+                    let sub_obj = decode_new_object(body, sub_id, depth + 1, limits)?;
                     let zval = sub_obj
                         .into_zval(false)
                         .map_err(|_| decode_exception("omnibuf: failed to build submsg zval"))?;
@@ -318,9 +623,9 @@ fn decode_into_object(
                 if depth + 1 > limits.max_depth {
                     return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
                 }
-                let len = read_varint_at(raw, &mut pos)? as usize;
+                let len = read_len_usize(raw, &mut pos)?;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
-                if body.is_empty() {
+                if body.len() < 2 {
                     return Err(decode_exception("omnibuf: truncated WireArray header"));
                 }
                 let actual_et = body[0];
@@ -328,10 +633,31 @@ fn decode_into_object(
                     return Err(decode_exception("omnibuf: WireArray element type mismatch"));
                 }
                 let mut bpos = 1usize;
-                let count = read_varint_at(body, &mut bpos)? as usize;
+                let count = read_len_usize(body, &mut bpos)?;
+                let remaining = body.len() - bpos;
+                if count == 0 {
+                    if remaining != 0 {
+                        return Err(decode_exception(
+                            "omnibuf: WireArray with count=0 has trailing bytes",
+                        ));
+                    }
+                } else {
+                    let fw = collection_fixed_width(actual_et);
+                    if fw > 0 {
+                        if !remaining.is_multiple_of(fw) || count != remaining / fw {
+                            return Err(decode_exception(
+                                "omnibuf: WireArray fixed-width count mismatches remaining bytes",
+                            ));
+                        }
+                    } else if count > remaining {
+                        return Err(decode_exception(
+                            "omnibuf: WireArray count exceeds remaining bytes",
+                        ));
+                    }
+                }
                 limits.consume(count)?;
 
-                let mut ht = if let Some(existing) = read_field_zval_for_merge(obj, f)
+                let mut ht = if let Some(existing) = read_field_zval_for_merge(obj, f)?
                     && let Some(existing_ht) = existing.array()
                     && !existing_ht.is_empty()
                 {
@@ -341,8 +667,7 @@ fn decode_into_object(
                 };
 
                 for _ in 0..count {
-                    let item =
-                        read_elem_zval(body, &mut bpos, schemas, elem_kind, depth + 1, limits)?;
+                    let item = read_elem_zval(body, &mut bpos, elem_kind, depth + 1, limits)?;
                     ht.push(item)
                         .map_err(|_| decode_exception("omnibuf: failed to append array item"))?;
                 }
@@ -358,19 +683,31 @@ fn decode_into_object(
                 if depth + 1 > limits.max_depth {
                     return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
                 }
-                let len = read_varint_at(raw, &mut pos)? as usize;
+                let len = read_len_usize(raw, &mut pos)?;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
-                if body.len() < 2 {
+                if body.len() < 3 {
                     return Err(decode_exception("omnibuf: truncated WireMap header"));
                 }
                 if body[0] != key.wire_type() || body[1] != val_kind.wire_type() {
                     return Err(decode_exception("omnibuf: WireMap type mismatch"));
                 }
                 let mut bpos = 2usize;
-                let count = read_varint_at(body, &mut bpos)? as usize;
+                let count = read_len_usize(body, &mut bpos)?;
+                let remaining = body.len() - bpos;
+                if count == 0 {
+                    if remaining != 0 {
+                        return Err(decode_exception(
+                            "omnibuf: WireMap with count=0 has trailing bytes",
+                        ));
+                    }
+                } else if count > remaining / 2 {
+                    return Err(decode_exception(
+                        "omnibuf: WireMap count exceeds remaining bytes",
+                    ));
+                }
                 limits.consume(count)?;
 
-                let mut ht = if let Some(existing) = read_field_zval_for_merge(obj, f)
+                let mut ht = if let Some(existing) = read_field_zval_for_merge(obj, f)?
                     && let Some(existing_ht) = existing.array()
                     && !existing_ht.is_empty()
                 {
@@ -381,7 +718,7 @@ fn decode_into_object(
 
                 for _ in 0..count {
                     let k = read_map_key(body, &mut bpos, key)?;
-                    let v = read_elem_zval(body, &mut bpos, schemas, val_kind, depth + 1, limits)?;
+                    let v = read_elem_zval(body, &mut bpos, val_kind, depth + 1, limits)?;
                     ht.insert(k, v)
                         .map_err(|_| decode_exception("omnibuf: failed to insert map entry"))?;
                 }
@@ -401,16 +738,17 @@ fn decode_into_object(
 
 fn decode_new_object(
     raw: &[u8],
-    schemas: &[SchemaDef],
     schema_id: usize,
     depth: usize,
     limits: &mut DecodeLimits,
 ) -> PhpResult<ZBox<ZendObject>> {
-    let schema = schemas
-        .get(schema_id)
-        .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+    if depth > limits.max_depth {
+        return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+    }
+    let schema =
+        get_schema(schema_id).ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
     let mut obj = ZendObject::new(schema.ce);
-    decode_into_object(raw, schemas, schema_id, &mut obj, depth, limits)?;
+    decode_into_object(raw, schema_id, &mut obj, depth, limits)?;
     Ok(obj)
 }
 
@@ -423,10 +761,16 @@ pub fn decode_with_schema(
     if schema_id < 0 || max_depth < 0 || max_elements < 0 {
         return Err(decode_exception("omnibuf: invalid decode arguments"));
     }
+    let schema_id =
+        usize::try_from(schema_id).map_err(|_| decode_exception("omnibuf: invalid schema id"))?;
+    let max_depth = usize::try_from(max_depth)
+        .unwrap_or(MAX_NESTING_DEPTH)
+        .min(MAX_NESTING_DEPTH);
+    let max_elements = usize::try_from(max_elements).unwrap_or(usize::MAX);
     let mut limits = DecodeLimits {
-        max_depth: max_depth as usize,
-        max_elements: max_elements as usize,
+        max_depth,
+        max_elements,
         elements_used: 0,
     };
-    with_schemas(|schemas| decode_new_object(raw, schemas, schema_id as usize, 0, &mut limits))
+    decode_new_object(raw, schema_id, 0, &mut limits)
 }

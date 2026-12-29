@@ -69,4 +69,36 @@ final class NativeExtensionTest extends TestCase
         $this->expectException(DecodeException::class);
         \omnibuf_native_decode_blind_json($badUtf8);
     }
+
+    public function testOpaqueGetSubmsgSliceRejectsSplitTruncatedSegments(): void
+    {
+        $seg1 = Wire::encodeTag(1, WireType::STRING) . Wire::encodeVarint(5) . 'ab';
+        $seg2 = 'cde';
+
+        $enc = new Encoder();
+        $enc->writeTag(5, WireType::SUB_MSG);
+        $enc->writeRawBytesPayload($seg1);
+        $enc->writeTag(5, WireType::SUB_MSG);
+        $enc->writeRawBytesPayload($seg2);
+        $buf = $enc->finish();
+
+        $this->expectException(DecodeException::class);
+        \omnibuf_native_opaque_get_submsg_slice($buf, 0, \strlen($buf), 5);
+    }
+
+    public function testNativeDecodeRejectsTruncatedArrayCountBeforeAllocation(): void
+    {
+        $schemaId = \omnibuf_native_register_schema(LimitsTargetMsg::class, [
+            ['number' => 1, 'prop' => 'id', 'kind' => 'uint32', 'omitEmpty' => true, 'nullable' => false],
+        ]);
+        // Unknown field #99: WireArray<uint32> claiming count=1000000 in 2 bytes.
+        $badArray = Wire::encodeTag(99, WireType::ARRAY)
+            . Wire::encodeVarint(6)
+            . \chr(WireType::UINT)
+            . Wire::encodeVarint(1_000_000)
+            . "\x01";
+
+        $this->expectException(DecodeException::class);
+        \omnibuf_native_decode($schemaId, $badArray, 32, 10_000_000);
+    }
 }

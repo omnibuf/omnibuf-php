@@ -7,10 +7,11 @@ use ext_php_rs::ffi::{
 };
 use ext_php_rs::prelude::*;
 use ext_php_rs::types::{ZendHashTable, ZendObject, ZendStr, Zval};
+use ext_php_rs::zend::ExecutorGlobals;
 use omnibuf_core::wire::{MAX_NESTING_DEPTH, encode_zigzag};
 
 use crate::encode_exception;
-use crate::schema::{ElemKind, FieldDef, FieldKind, ScalarKind, SchemaDef, with_schemas};
+use crate::schema::{ElemKind, FieldDef, FieldKind, ScalarKind, get_schema};
 
 const HASH_FLAG_PACKED: u32 = 1 << 2;
 const HASH_FLAG_HAS_EMPTY_IND: u32 = 1 << 5;
@@ -19,6 +20,48 @@ const MAX_RETAINED_BUF_LEN: usize = 262_144;
 
 thread_local! {
     static ENCODE_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0u8; INITIAL_BUF_LEN]);
+}
+
+pub fn reset_encode_buf() {
+    ENCODE_BUF.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            buf.clear();
+            buf.shrink_to_fit();
+        }
+    });
+}
+
+struct EncodeBufGuard(Vec<u8>);
+
+impl EncodeBufGuard {
+    fn take() -> Self {
+        let mut buf = ENCODE_BUF.with(|cell| {
+            cell.try_borrow_mut()
+                .map(|mut slot| std::mem::take(&mut *slot))
+                .unwrap_or_default()
+        });
+        if buf.is_empty() {
+            buf.resize(INITIAL_BUF_LEN, 0);
+        }
+        Self(buf)
+    }
+}
+
+impl Drop for EncodeBufGuard {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.0);
+        if buf.len() > MAX_RETAINED_BUF_LEN {
+            buf.truncate(INITIAL_BUF_LEN);
+            buf.shrink_to(INITIAL_BUF_LEN);
+        }
+        ENCODE_BUF.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut()
+                && slot.capacity() < buf.capacity()
+            {
+                *slot = buf;
+            }
+        });
+    }
 }
 
 /// Backward-writing byte buffer that emits container length prefixes directly
@@ -183,7 +226,7 @@ fn fast_deref(v: &Zval) -> &Zval {
 }
 
 #[inline(always)]
-fn read_field_zval<'a>(obj: &'a ZendObject, f: &FieldDef) -> Option<&'a Zval> {
+fn read_field_zval<'a>(obj: &'a ZendObject, f: &FieldDef) -> PhpResult<Option<&'a Zval>> {
     if let Some(offset) = f.prop_offset {
         // SAFETY: `obj.ce == schema.ce` was verified, and `offset` was resolved from
         // `schema.ce.properties_info` for a non-static, non-virtual slot.
@@ -191,21 +234,26 @@ fn read_field_zval<'a>(obj: &'a ZendObject, f: &FieldDef) -> Option<&'a Zval> {
             unsafe { &*((obj as *const ZendObject as *const u8).add(offset) as *const Zval) };
         let ty = unsafe { zval.u1.v.type_ };
         if ty == IS_UNDEF as u8 || ty == IS_NULL as u8 {
-            return None;
+            return Ok(None);
         }
         if ty >= IS_REFERENCE as u8 {
             let d = zval.dereference();
             if unsafe { d.u1.v.type_ } == IS_NULL as u8 {
-                return None;
+                return Ok(None);
             }
-            return Some(d);
+            return Ok(Some(d));
         }
-        return Some(zval);
+        return Ok(Some(zval));
     }
-    obj.get_property::<&Zval>(&f.prop)
+    let val = obj
+        .get_property::<&Zval>(&f.prop)
         .ok()
         .map(fast_deref)
-        .filter(|v| unsafe { v.u1.v.type_ } != IS_NULL as u8)
+        .filter(|v| unsafe { v.u1.v.type_ } != IS_NULL as u8);
+    if ExecutorGlobals::has_exception() {
+        return Err(PhpException::from_message(String::new()));
+    }
+    Ok(val)
 }
 
 #[inline(always)]
@@ -355,7 +403,6 @@ fn write_scalar_value_rev(rev: &mut RevBuf<'_>, kind: ScalarKind, val: &Zval) ->
 #[inline(always)]
 fn write_elem_rev(
     rev: &mut RevBuf<'_>,
-    schemas: &[SchemaDef],
     elem: ElemKind,
     val: &Zval,
     deterministic: bool,
@@ -371,7 +418,7 @@ fn write_elem_rev(
             // SAFETY: `IS_OBJECT` guarantees `v.value.obj` is a valid `ZendObject`.
             let obj = unsafe { &*v.value.obj };
             let end_written = rev.written();
-            encode_object_rev(rev, schemas, sub_id, obj, deterministic, depth + 1)?;
+            encode_object_rev(rev, sub_id, obj, deterministic, depth + 1)?;
             let body_len = rev.written() - end_written;
             rev.write_container_len(body_len);
             Ok(())
@@ -463,7 +510,6 @@ fn write_map_key_rev(rev: &mut RevBuf<'_>, kind: ScalarKind, key: MapKeyRef<'_>)
 
 fn encode_array_rev(
     rev: &mut RevBuf<'_>,
-    schemas: &[SchemaDef],
     ht: &ZendHashTable,
     count: usize,
     elem_kind: ElemKind,
@@ -528,7 +574,7 @@ fn encode_array_rev(
                         }
                         let obj = unsafe { &*v.value.obj };
                         let end_written = rev.written();
-                        encode_object_rev(rev, schemas, sub_id, obj, deterministic, depth + 1)?;
+                        encode_object_rev(rev, sub_id, obj, deterministic, depth + 1)?;
                         let body_len = rev.written() - end_written;
                         rev.write_container_len(body_len);
                     }
@@ -539,7 +585,7 @@ fn encode_array_rev(
                         if unsafe { item.u1.v.type_ } == IS_UNDEF as u8 {
                             continue;
                         }
-                        write_elem_rev(rev, schemas, elem_kind, item, deterministic, depth)?;
+                        write_elem_rev(rev, elem_kind, item, deterministic, depth)?;
                     }
                 }
             }
@@ -551,7 +597,7 @@ fn encode_array_rev(
                 if unsafe { bucket.val.u1.v.type_ } == IS_UNDEF as u8 {
                     continue;
                 }
-                write_elem_rev(rev, schemas, elem_kind, &bucket.val, deterministic, depth)?;
+                write_elem_rev(rev, elem_kind, &bucket.val, deterministic, depth)?;
             }
         }
     }
@@ -563,7 +609,6 @@ fn encode_array_rev(
 
 fn encode_map_rev(
     rev: &mut RevBuf<'_>,
-    schemas: &[SchemaDef],
     ht: &ZendHashTable,
     count: usize,
     key_kind: ScalarKind,
@@ -629,7 +674,7 @@ fn encode_map_rev(
             }
 
             for (k, v) in entries.into_iter().rev() {
-                write_elem_rev(rev, schemas, val_kind, v, deterministic, depth)?;
+                write_elem_rev(rev, val_kind, v, deterministic, depth)?;
                 write_map_key_rev(rev, key_kind, k)?;
             }
         } else if is_packed {
@@ -639,7 +684,7 @@ fn encode_map_rev(
                 if unsafe { val.u1.v.type_ } == IS_UNDEF as u8 {
                     continue;
                 }
-                write_elem_rev(rev, schemas, val_kind, val, deterministic, depth)?;
+                write_elem_rev(rev, val_kind, val, deterministic, depth)?;
                 write_map_key_rev(rev, key_kind, MapKeyRef::Long(i as i64))?;
             }
         } else {
@@ -654,7 +699,7 @@ fn encode_map_rev(
                 } else {
                     MapKeyRef::ZendStr(unsafe { &*bucket.key })
                 };
-                write_elem_rev(rev, schemas, val_kind, &bucket.val, deterministic, depth)?;
+                write_elem_rev(rev, val_kind, &bucket.val, deterministic, depth)?;
                 write_map_key_rev(rev, key_kind, k)?;
             }
         }
@@ -668,7 +713,6 @@ fn encode_map_rev(
 
 fn encode_object_rev(
     rev: &mut RevBuf<'_>,
-    schemas: &[SchemaDef],
     schema_id: usize,
     obj: &ZendObject,
     deterministic: bool,
@@ -677,9 +721,8 @@ fn encode_object_rev(
     if depth > MAX_NESTING_DEPTH {
         return Err(encode_exception("omnibuf: encode nesting depth exceeded"));
     }
-    let schema = schemas
-        .get(schema_id)
-        .ok_or_else(|| encode_exception("omnibuf: invalid schema id"))?;
+    let schema =
+        get_schema(schema_id).ok_or_else(|| encode_exception("omnibuf: invalid schema id"))?;
 
     if !std::ptr::eq(obj.ce as *const _, schema.ce as *const _) {
         let actual_class = obj.get_class_name().unwrap_or_default();
@@ -690,7 +733,7 @@ fn encode_object_rev(
     }
 
     for f in schema.fields.iter().rev() {
-        let Some(val) = read_field_zval(obj, f) else {
+        let Some(val) = read_field_zval(obj, f)? else {
             continue;
         };
 
@@ -703,7 +746,7 @@ fn encode_object_rev(
                 }
                 let sub_obj = unsafe { &*val.value.obj };
                 let end_written = rev.written();
-                encode_object_rev(rev, schemas, sub_id, sub_obj, deterministic, depth + 1)?;
+                encode_object_rev(rev, sub_id, sub_obj, deterministic, depth + 1)?;
                 let body_len = rev.written() - end_written;
                 rev.write_container_len(body_len);
                 rev.write_tag(&f.tag_bytes, f.tag_len);
@@ -721,7 +764,7 @@ fn encode_object_rev(
                     return Err(encode_exception("omnibuf: nesting depth limit exceeded"));
                 }
                 let end_written = rev.written();
-                encode_array_rev(rev, schemas, ht, count, elem_kind, deterministic, depth + 1)?;
+                encode_array_rev(rev, ht, count, elem_kind, deterministic, depth + 1)?;
                 let body_len = rev.written() - end_written;
                 rev.write_container_len(body_len);
                 rev.write_tag(&f.tag_bytes, f.tag_len);
@@ -739,16 +782,7 @@ fn encode_object_rev(
                     return Err(encode_exception("omnibuf: nesting depth limit exceeded"));
                 }
                 let end_written = rev.written();
-                encode_map_rev(
-                    rev,
-                    schemas,
-                    ht,
-                    count,
-                    key,
-                    val_kind,
-                    deterministic,
-                    depth + 1,
-                )?;
+                encode_map_rev(rev, ht, count, key, val_kind, deterministic, depth + 1)?;
                 let body_len = rev.written() - end_written;
                 rev.write_container_len(body_len);
                 rev.write_tag(&f.tag_bytes, f.tag_len);
@@ -879,20 +913,10 @@ pub fn encode_with_schema(
     obj: &ZendObject,
     deterministic: bool,
 ) -> PhpResult<ZBox<ZendStr>> {
-    if schema_id < 0 {
-        return Err(encode_exception("omnibuf: invalid schema id"));
-    }
-    with_schemas(|schemas| {
-        ENCODE_BUF.with(|cell| {
-            let mut buf = cell.borrow_mut();
-            let mut rev = RevBuf::new(&mut buf);
-            encode_object_rev(&mut rev, schemas, schema_id as usize, obj, deterministic, 0)?;
-            let zs = ZendStr::new(rev.as_slice(), false);
-            if buf.len() > MAX_RETAINED_BUF_LEN {
-                buf.truncate(INITIAL_BUF_LEN);
-                buf.shrink_to(INITIAL_BUF_LEN);
-            }
-            Ok(zs)
-        })
-    })
+    let schema_id =
+        usize::try_from(schema_id).map_err(|_| encode_exception("omnibuf: invalid schema id"))?;
+    let mut guard = EncodeBufGuard::take();
+    let mut rev = RevBuf::new(&mut guard.0);
+    encode_object_rev(&mut rev, schema_id, obj, deterministic, 0)?;
+    Ok(ZendStr::new(rev.as_slice(), false))
 }

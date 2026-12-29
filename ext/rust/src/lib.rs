@@ -134,9 +134,17 @@ pub fn omnibuf_native_decode_blind_json(raw: BinarySlice<'_, u8>) -> PhpResult<S
     })
 }
 
+unsafe extern "C" fn rshutdown(_type: i32, _module_number: i32) -> i32 {
+    schema::clear_schemas();
+    encode::reset_encode_buf();
+    opaque::reset_splice_buf();
+    0
+}
+
 #[php_module]
 pub fn get_module(module: ModuleBuilder) -> ModuleBuilder {
     module
+        .request_shutdown_function(rshutdown)
         .function(wrap_function!(omnibuf_native_register_schema))
         .function(wrap_function!(omnibuf_native_encode))
         .function(wrap_function!(omnibuf_native_decode))

@@ -7,6 +7,7 @@ namespace OmniBuf\Tests;
 use OmniBuf\Encoder;
 use OmniBuf\Exception\DecodeException;
 use OmniBuf\Opaque;
+use OmniBuf\Wire;
 use OmniBuf\WireType;
 use PHPUnit\Framework\TestCase;
 
@@ -61,5 +62,43 @@ final class OpaqueTest extends TestCase
         self::assertSame([1, 2, 3, 4], Opaque::getUint32Array($buf, 0, \strlen($buf), 1, 4));
         $this->expectException(DecodeException::class);
         Opaque::getUint32Array($buf, 0, \strlen($buf), 1, 3);
+    }
+
+    public function testGetSubMessageSliceRejectsSplitTruncatedSegments(): void
+    {
+        // Segment 1 declares field #1 WireString with length 5 but only contains 2 bytes ("ab").
+        // Segment 2 contains the remaining 3 bytes ("cde") that would look valid if naively concatenated.
+        $seg1 = Wire::encodeTag(1, WireType::STRING) . Wire::encodeVarint(5) . 'ab';
+        $seg2 = 'cde';
+
+        $enc = new Encoder();
+        $enc->writeTag(5, WireType::SUB_MSG);
+        $enc->writeRawBytesPayload($seg1);
+        $enc->writeTag(5, WireType::SUB_MSG);
+        $enc->writeRawBytesPayload($seg2);
+        $buf = $enc->finish();
+
+        $this->expectException(DecodeException::class);
+        Opaque::getSubMessageSlice($buf, 0, \strlen($buf), 5);
+    }
+
+    public function testGetSubMessageSliceMergesValidMultipleSegments(): void
+    {
+        $e1 = new Encoder();
+        $e1->writeUint32Field(1, 10);
+        $e2 = new Encoder();
+        $e2->writeStringField(2, 'ok');
+
+        $enc = new Encoder();
+        $enc->writeTag(5, WireType::SUB_MSG);
+        $enc->writeRawBytesPayload($e1->finish());
+        $enc->writeTag(5, WireType::SUB_MSG);
+        $enc->writeRawBytesPayload($e2->finish());
+        $buf = $enc->finish();
+
+        $merged = Opaque::getSubMessageSlice($buf, 0, \strlen($buf), 5);
+        self::assertNotNull($merged);
+        self::assertSame(10, Opaque::getUint32($merged, 0, \strlen($merged), 1));
+        self::assertSame('ok', Opaque::getString($merged, 0, \strlen($merged), 2));
     }
 }

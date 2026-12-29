@@ -19,12 +19,54 @@ thread_local! {
     static SPLICE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(4096));
 }
 
+pub fn reset_splice_buf() {
+    SPLICE_BUF.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            buf.clear();
+            buf.shrink_to_fit();
+        }
+    });
+}
+
 #[inline(always)]
 fn check_slice(raw: &[u8], start: i64, end: i64) -> PhpResult<(usize, usize)> {
-    if start < 0 || end < start || (end as usize) > raw.len() {
+    let Ok(s) = usize::try_from(start) else {
+        return Err(decode_exception("omnibuf: slice bounds out of range"));
+    };
+    let Ok(e) = usize::try_from(end) else {
+        return Err(decode_exception("omnibuf: slice bounds out of range"));
+    };
+    if e < s || e > raw.len() {
         return Err(decode_exception("omnibuf: slice bounds out of range"));
     }
-    Ok((start as usize, end as usize))
+    Ok((s, e))
+}
+
+fn validate_segment_framing(segment: &[u8]) -> PhpResult<()> {
+    let mut pos = 0usize;
+    while pos < segment.len() {
+        let Some((field_num, wt, next)) = read_tag_at(segment, pos) else {
+            return Err(decode_exception(
+                "omnibuf: malformed tag in submessage segment",
+            ));
+        };
+        if field_num == 0 {
+            if wt != WIRE_SUB_MSG {
+                return Err(decode_exception("omnibuf: Field #0 must be WireSubMsg"));
+            }
+            pos = validate_field0(segment, next, 0).map_err(|_| {
+                decode_exception("omnibuf: malformed Field #0 in submessage segment")
+            })?;
+            continue;
+        }
+        let Some(val_end) = skip_value_opt(segment, next, wt) else {
+            return Err(decode_exception(
+                "omnibuf: truncated or malformed field in submessage segment",
+            ));
+        };
+        pos = val_end;
+    }
+    Ok(())
 }
 
 #[inline]
@@ -98,11 +140,15 @@ pub fn get_string(raw: &[u8], start: i64, end: i64, target_field: i64) -> PhpRes
     let slice = &raw[vs..ve];
     let (len, n) =
         decode_varint(slice).ok_or_else(|| decode_exception("omnibuf: invalid string length"))?;
-    let blen = len as usize;
-    if n + blen != slice.len() {
+    let blen =
+        usize::try_from(len).map_err(|_| decode_exception("omnibuf: string length overflow"))?;
+    let Some(end) = n.checked_add(blen) else {
+        return Err(decode_exception("omnibuf: string length overflow"));
+    };
+    if end != slice.len() {
         return Err(decode_exception("omnibuf: truncated string value"));
     }
-    let bytes = &slice[n..n + blen];
+    let bytes = &slice[n..end];
     if std::str::from_utf8(bytes).is_err() {
         return Err(decode_exception("omnibuf: invalid UTF-8 string"));
     }
@@ -156,8 +202,12 @@ pub fn get_submsg_slice(
         if field_num == target && wt == WIRE_SUB_MSG {
             let (len, n) = decode_varint(&slice[next..val_end])
                 .ok_or_else(|| decode_exception("omnibuf: invalid submessage length"))?;
+            let blen = usize::try_from(len)
+                .map_err(|_| decode_exception("omnibuf: submessage length overflow"))?;
             let body_start = next + n;
-            let body_end = body_start + (len as usize);
+            let Some(body_end) = body_start.checked_add(blen) else {
+                return Err(decode_exception("omnibuf: submessage length overflow"));
+            };
             if body_end != val_end {
                 return Err(decode_exception("omnibuf: truncated submessage payload"));
             }
@@ -176,6 +226,9 @@ pub fn get_submsg_slice(
         return Ok(None);
     };
     if let Some(ranges) = extra {
+        for &(x, y) in &ranges {
+            validate_segment_framing(&slice[x..y])?;
+        }
         let total: usize = ranges.iter().map(|(x, y)| y - x).sum();
         let mut out = Vec::with_capacity(total);
         for (x, y) in ranges {
@@ -202,10 +255,12 @@ fn extract_patch_bytes(val: &ext_php_rs::types::Zval) -> Option<&[u8]> {
     }
 }
 
+type PatchEntry<'a> = (u64, Option<&'a [u8]>);
+
 pub fn splice(prefix: &[u8], raw: &[u8], dirty: &ZendHashTable) -> PhpResult<ZBox<ZendStr>> {
-    let mut stack_patches: [(u64, Option<&[u8]>); 8] = [(0, None); 8];
+    let mut stack_patches: [PatchEntry<'_>; 8] = [(0, None); 8];
     let mut stack_len = 0usize;
-    let mut heap_patches: Option<Vec<(u64, Option<&[u8]>)>> = None;
+    let mut heap_patches: Option<Vec<PatchEntry<'_>>> = None;
     let mut extra_bytes = 0usize;
 
     let n_used = dirty.nNumUsed as usize;
