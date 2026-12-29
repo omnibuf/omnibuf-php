@@ -7,7 +7,7 @@ namespace OmniBuf;
 use Google\Protobuf\Internal\Message;
 
 /**
- * Unified public facade for OmniBuf v1 DRAFT-1 across all 4 tiers.
+ * Unified public facade for OmniBuf v1 across all 4 tiers.
  */
 final class OmniBuf
 {
