@@ -199,6 +199,52 @@ final class BlindDecoder
     }
 
     /**
+     * Unifies two recursive blind container shapes (`array{wt: int, keyWt?: int, elem?: ?array}`),
+     * throwing DecodeException on any wire-type, key-type, or nested element-type mismatch.
+     *
+     * @param ?array<string, mixed> $a
+     * @param ?array<string, mixed> $b
+     * @return ?array<string, mixed>
+     */
+    private static function unifyShapes(?array $a, ?array $b): ?array
+    {
+        if ($a === null) {
+            return $b;
+        }
+        if ($b === null) {
+            return $a;
+        }
+        if ($a['wt'] !== $b['wt']) {
+            throw new DecodeException("omnibuf: nested container type conflict ({$a['wt']} vs {$b['wt']})");
+        }
+        if ($a['wt'] === WireType::ARRAY) {
+            /** @var ?array<string, mixed> $ae */
+            $ae = $a['elem'] ?? null;
+            /** @var ?array<string, mixed> $be */
+            $be = $b['elem'] ?? null;
+            return ['wt' => WireType::ARRAY, 'elem' => self::unifyShapes($ae, $be)];
+        }
+        if ($a['wt'] === WireType::MAP) {
+            if (($a['keyWt'] ?? null) !== ($b['keyWt'] ?? null)) {
+                throw new DecodeException(
+                    'omnibuf: nested WireMap key type conflict ('
+                    . (string) ($a['keyWt'] ?? '?') . ' vs ' . (string) ($b['keyWt'] ?? '?') . ')',
+                );
+            }
+            /** @var ?array<string, mixed> $ae */
+            $ae = $a['elem'] ?? null;
+            /** @var ?array<string, mixed> $be */
+            $be = $b['elem'] ?? null;
+            return [
+                'wt' => WireType::MAP,
+                'keyWt' => $a['keyWt'],
+                'elem' => self::unifyShapes($ae, $be),
+            ];
+        }
+        return $a;
+    }
+
+    /**
      * @param list<array{0: int, 1: int}> $ranges
      * @return list<mixed>
      */
@@ -214,9 +260,10 @@ final class BlindDecoder
     ): array {
         $result = [];
         $expectedElemType = null;
-        $sharedInnerElemType = null;
+        /** @var ?array<string, mixed> $sharedElemShape */
+        $sharedElemShape = null;
         foreach ($ranges as [$start, $end]) {
-            $et = self::decodeSingleArrayBody(
+            [$et, $elemShape] = self::decodeSingleArrayBody(
                 $buf,
                 $start,
                 $end,
@@ -227,19 +274,20 @@ final class BlindDecoder
                 $roundFloat32,
                 $budget,
                 $result,
-                $sharedInnerElemType,
             );
             if ($expectedElemType === null) {
                 $expectedElemType = $et;
             } elseif ($expectedElemType !== $et) {
                 throw new DecodeException("omnibuf: WireArray element type changed from {$expectedElemType} to {$et}");
             }
+            $sharedElemShape = self::unifyShapes($sharedElemShape, $elemShape);
         }
         return $result;
     }
 
     /**
      * @param list<mixed> $result
+     * @return array{0: int, 1: ?array<string, mixed>}
      */
     private static function decodeSingleArrayBody(
         string $buf,
@@ -252,8 +300,7 @@ final class BlindDecoder
         bool $roundFloat32,
         ElementBudget $budget,
         array &$result,
-        ?int &$innerArrayElemType = null,
-    ): int {
+    ): array {
         if ($depth > $maxDepth) {
             throw new DecodeException("omnibuf: array nesting depth {$depth} exceeds maximum {$maxDepth}");
         }
@@ -274,7 +321,7 @@ final class BlindDecoder
             if ($rem !== 0) {
                 throw new DecodeException("omnibuf: WireArray with count=0 has {$rem} trailing bytes");
             }
-            return $elemType;
+            return [$elemType, null];
         }
         $fixedWidth = WireType::collectionFixedWidth($elemType);
         if ($fixedWidth > 0) {
@@ -287,24 +334,15 @@ final class BlindDecoder
         $budget->consume($count, 'WireArray');
 
         $dec = new Decoder($buf, $p, $end, $depth, $maxDepth, $maxElements, $budget);
+        /** @var ?array<string, mixed> $mergedElemShape */
+        $mergedElemShape = null;
         for ($i = 0; $i < $count; $i++) {
-            if ($elemType === WireType::ARRAY) {
-                $range = Wire::readLenRange($dec->buf, $dec->pos, $dec->end, 2);
-                $arr = [];
-                $subInner = null;
-                $innerEt = self::decodeSingleArrayBody($dec->buf, $range[0], $range[1], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $budget, $arr, $subInner);
-                if ($innerArrayElemType === null) {
-                    $innerArrayElemType = $innerEt;
-                } elseif ($innerArrayElemType !== $innerEt) {
-                    throw new DecodeException("omnibuf: nested WireArray inner element type conflict ({$innerArrayElemType} vs {$innerEt})");
-                }
-                $result[] = $arr;
-            } else {
-                $result[] = self::decodeCollectionValue($dec, $elemType, $childMeta, $roundFloat32);
-            }
+            [$item, $itemShape] = self::decodeCollectionValue($dec, $elemType, $childMeta, $roundFloat32);
+            $mergedElemShape = self::unifyShapes($mergedElemShape, $itemShape);
+            $result[] = $item;
         }
         $dec->assertAtEnd('WireArray');
-        return $elemType;
+        return [$elemType, $mergedElemShape];
     }
 
     /**
@@ -324,21 +362,24 @@ final class BlindDecoder
         $result = [];
         $expectedKeyType = null;
         $expectedValType = null;
+        /** @var ?array<string, mixed> $sharedValShape */
+        $sharedValShape = null;
         foreach ($ranges as [$start, $end]) {
-            [$kt, $vt] = self::decodeSingleMapBody($buf, $start, $end, $childMeta, $depth, $maxDepth, $maxElements, $roundFloat32, $budget, $result);
+            [$kt, $vt, $valShape] = self::decodeSingleMapBody($buf, $start, $end, $childMeta, $depth, $maxDepth, $maxElements, $roundFloat32, $budget, $result);
             if ($expectedKeyType === null) {
                 $expectedKeyType = $kt;
                 $expectedValType = $vt;
             } elseif ($expectedKeyType !== $kt || $expectedValType !== $vt) {
                 throw new DecodeException("omnibuf: WireMap types changed from ({$expectedKeyType},{$expectedValType}) to ({$kt},{$vt})");
             }
+            $sharedValShape = self::unifyShapes($sharedValShape, $valShape);
         }
         return new BlindObject($result);
     }
 
     /**
      * @param array<string, mixed> $result
-     * @return array{0: int, 1: int}
+     * @return array{0: int, 1: int, 2: ?array<string, mixed>}
      */
     private static function decodeSingleMapBody(
         string $buf,
@@ -376,7 +417,7 @@ final class BlindDecoder
             if ($rem !== 0) {
                 throw new DecodeException("omnibuf: WireMap with count=0 has {$rem} trailing bytes");
             }
-            return [$keyType, $valType];
+            return [$keyType, $valType, null];
         }
         if ($count > intdiv($rem, 2)) {
             throw new DecodeException("omnibuf: WireMap count {$count} exceeds remaining {$rem} bytes / 2");
@@ -384,12 +425,16 @@ final class BlindDecoder
         $budget->consume($count, 'WireMap');
 
         $dec = new Decoder($buf, $p, $end, $depth, $maxDepth, $maxElements, $budget);
+        /** @var ?array<string, mixed> $mergedValShape */
+        $mergedValShape = null;
         for ($i = 0; $i < $count; $i++) {
             $key = self::decodeMapKeyString($dec, $keyType);
-            $result[$key] = self::decodeCollectionValue($dec, $valType, $childMeta, $roundFloat32);
+            [$val, $valShape] = self::decodeCollectionValue($dec, $valType, $childMeta, $roundFloat32);
+            $mergedValShape = self::unifyShapes($mergedValShape, $valShape);
+            $result[$key] = $val;
         }
         $dec->assertAtEnd('WireMap');
-        return [$keyType, $valType];
+        return [$keyType, $valType, $mergedValShape];
     }
 
     private static function decodeMapKeyString(Decoder $dec, int $keyType): string
@@ -407,51 +452,66 @@ final class BlindDecoder
         };
     }
 
+    /**
+     * @return array{0: mixed, 1: ?array<string, mixed>}
+     */
     private static function decodeCollectionValue(
         Decoder $dec,
         int $valType,
         ?SchemaMeta $childMeta,
         bool $roundFloat32,
-    ): mixed {
+    ): array {
         switch ($valType) {
             case WireType::UINT:
                 $u = $dec->readUint64();
-                return $u >= 0 ? $u : new BlindUInt64(UInt64::toDecimalString($u));
+                return [$u >= 0 ? $u : new BlindUInt64(UInt64::toDecimalString($u)), ['wt' => WireType::UINT]];
             case WireType::SINT:
-                return $dec->readSint64();
+                return [$dec->readSint64(), ['wt' => WireType::SINT]];
             case WireType::BOOL_FALSE:
-                return $dec->readBoolByte();
+                return [$dec->readBoolByte(), ['wt' => WireType::BOOL_FALSE]];
             case WireType::FIXED32:
-                return $dec->readFixed32();
+                return [$dec->readFixed32(), ['wt' => WireType::FIXED32]];
             case WireType::FIXED64:
                 $u = $dec->readFixed64();
-                return $u >= 0 ? $u : new BlindUInt64(UInt64::toDecimalString($u));
+                return [$u >= 0 ? $u : new BlindUInt64(UInt64::toDecimalString($u)), ['wt' => WireType::FIXED64]];
             case WireType::SFIXED32:
-                return $dec->readSfixed32();
+                return [$dec->readSfixed32(), ['wt' => WireType::SFIXED32]];
             case WireType::SFIXED64:
-                return $dec->readSfixed64();
+                return [$dec->readSfixed64(), ['wt' => WireType::SFIXED64]];
             case WireType::FLOAT32:
                 $f = $dec->readFloat32();
-                return $roundFloat32 ? Wire::roundFloat32Shortest($f) : $f;
+                return [$roundFloat32 ? Wire::roundFloat32Shortest($f) : $f, ['wt' => WireType::FLOAT32]];
             case WireType::FLOAT64:
-                return $dec->readFloat64();
+                return [$dec->readFloat64(), ['wt' => WireType::FLOAT64]];
             case WireType::STRING:
-                return $dec->readString();
+                return [$dec->readString(), ['wt' => WireType::STRING]];
             case WireType::BYTES:
-                return new BlindBytes($dec->readBytes());
+                return [new BlindBytes($dec->readBytes()), ['wt' => WireType::BYTES]];
             case WireType::SUB_MSG:
                 $range = Wire::readLenRange($dec->buf, $dec->pos, $dec->end, 0);
-                return self::decodeMessageInternal($dec->buf, [$range], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $dec->budget);
+                return [
+                    self::decodeMessageInternal($dec->buf, [$range], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $dec->budget),
+                    ['wt' => WireType::SUB_MSG],
+                ];
             case WireType::ARRAY:
                 $range = Wire::readLenRange($dec->buf, $dec->pos, $dec->end, 2);
                 $arr = [];
-                self::decodeSingleArrayBody($dec->buf, $range[0], $range[1], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $dec->budget, $arr);
-                return $arr;
+                [$innerEt, $innerElemShape] = self::decodeSingleArrayBody($dec->buf, $range[0], $range[1], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $dec->budget, $arr);
+                $shape = [
+                    'wt' => WireType::ARRAY,
+                    'elem' => $innerElemShape ?? ['wt' => $innerEt],
+                ];
+                return [$arr, $shape];
             case WireType::MAP:
                 $range = Wire::readLenRange($dec->buf, $dec->pos, $dec->end, 3);
                 $map = [];
-                self::decodeSingleMapBody($dec->buf, $range[0], $range[1], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $dec->budget, $map);
-                return new BlindObject($map);
+                [$innerKt, $innerVt, $innerValShape] = self::decodeSingleMapBody($dec->buf, $range[0], $range[1], $childMeta, $dec->depth + 1, $dec->maxDepth, $dec->maxElements, $roundFloat32, $dec->budget, $map);
+                $shape = [
+                    'wt' => WireType::MAP,
+                    'keyWt' => $innerKt,
+                    'elem' => $innerValShape ?? ['wt' => $innerVt],
+                ];
+                return [new BlindObject($map), $shape];
             case WireType::EXTENDED:
                 [$eStart, $_eEnd] = Wire::readLenRange($dec->buf, $dec->pos, $dec->end, 1);
                 $extType = \ord($dec->buf[$eStart]);
