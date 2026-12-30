@@ -7,12 +7,13 @@ namespace OmniBuf\Generated\Omnibuf\V1;
 use OmniBuf\Decoder;
 use OmniBuf\Encoder;
 use OmniBuf\GeneratedMessage;
+use OmniBuf\Internal\NativeMessage;
 use OmniBuf\SchemaMeta;
 use OmniBuf\UInt64;
 use OmniBuf\Wire;
 use OmniBuf\WireType;
 
-final class SchemaMeta implements GeneratedMessage
+final class SchemaMeta extends NativeMessage implements GeneratedMessage
 {
     private static int $nativeSchemaId = -2;
 
@@ -49,28 +50,6 @@ final class SchemaMeta implements GeneratedMessage
     public function getChildren(): array
     {
         return $this->children;
-    }
-
-    public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
-    {
-        if (!$selfDescribing) {
-            $schemaId = self::$nativeSchemaId;
-            if ($schemaId >= 0) {
-                return \omnibuf_native_encode($schemaId, $this, $deterministic);
-            }
-            if ($schemaId === -2) {
-                $resolved = self::nativeSchemaId();
-                if ($resolved !== null) {
-                    return \omnibuf_native_encode($resolved, $this, $deterministic);
-                }
-            }
-        }
-        $enc = new Encoder();
-        if ($selfDescribing) {
-            self::schemaMeta()->writeTo($enc, true);
-        }
-        $this->marshalTo($enc, $deterministic);
-        return $enc->finish();
     }
 
     public function marshalTo(Encoder $enc, bool $deterministic = false): void

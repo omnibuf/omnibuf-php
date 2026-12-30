@@ -7,12 +7,13 @@ namespace OmniBuf\Generated\Omnibuf\Bench;
 use OmniBuf\Decoder;
 use OmniBuf\Encoder;
 use OmniBuf\GeneratedMessage;
+use OmniBuf\Internal\NativeMessage;
 use OmniBuf\SchemaMeta;
 use OmniBuf\UInt64;
 use OmniBuf\Wire;
 use OmniBuf\WireType;
 
-final class PeerUpdate implements GeneratedMessage
+final class PeerUpdate extends NativeMessage implements GeneratedMessage
 {
     private static int $nativeSchemaId = -2;
 
@@ -133,28 +134,6 @@ final class PeerUpdate implements GeneratedMessage
     public function getSequence(): int
     {
         return $this->sequence;
-    }
-
-    public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string
-    {
-        if (!$selfDescribing) {
-            $schemaId = self::$nativeSchemaId;
-            if ($schemaId >= 0) {
-                return \omnibuf_native_encode($schemaId, $this, $deterministic);
-            }
-            if ($schemaId === -2) {
-                $resolved = self::nativeSchemaId();
-                if ($resolved !== null) {
-                    return \omnibuf_native_encode($resolved, $this, $deterministic);
-                }
-            }
-        }
-        $enc = new Encoder();
-        if ($selfDescribing) {
-            self::schemaMeta()->writeTo($enc, true);
-        }
-        $this->marshalTo($enc, $deterministic);
-        return $enc->finish();
     }
 
     public function marshalTo(Encoder $enc, bool $deterministic = false): void

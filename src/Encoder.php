@@ -24,6 +24,23 @@ final class Encoder
         return $this->buf;
     }
 
+    /**
+     * Pure-PHP serialization entry point used by native fallback paths
+     * (self-describing envelopes, oneof messages, and self-cyclic schemas).
+     */
+    public static function marshalMessage(
+        GeneratedMessage $msg,
+        bool $deterministic = false,
+        bool $selfDescribing = false,
+    ): string {
+        $enc = new self();
+        if ($selfDescribing) {
+            $msg::schemaMeta()->writeTo($enc, true);
+        }
+        $msg->marshalTo($enc, $deterministic);
+        return $enc->finish();
+    }
+
     public function reset(): void
     {
         $this->buf = '';

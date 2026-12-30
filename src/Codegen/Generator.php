@@ -297,12 +297,13 @@ final class Generator
         $lines[] = 'use OmniBuf\\Decoder;';
         $lines[] = 'use OmniBuf\\Encoder;';
         $lines[] = 'use OmniBuf\\GeneratedMessage;';
+        $lines[] = 'use OmniBuf\\Internal\\NativeMessage;';
         $lines[] = 'use OmniBuf\\SchemaMeta;';
         $lines[] = 'use OmniBuf\\UInt64;';
         $lines[] = 'use OmniBuf\\Wire;';
         $lines[] = 'use OmniBuf\\WireType;';
         $lines[] = '';
-        $lines[] = "final class {$className} implements GeneratedMessage";
+        $lines[] = "final class {$className} extends NativeMessage implements GeneratedMessage";
         $lines[] = '{';
         $lines[] = '    private static int $nativeSchemaId = -2;';
         $lines[] = '';
@@ -462,30 +463,6 @@ final class Generator
                 }
             }
         }
-
-        // marshalOmnibuf
-        $lines[] = '    public function marshalOmnibuf(bool $deterministic = false, bool $selfDescribing = false): string';
-        $lines[] = '    {';
-        $lines[] = '        if (!$selfDescribing) {';
-        $lines[] = '            $schemaId = self::$nativeSchemaId;';
-        $lines[] = '            if ($schemaId >= 0) {';
-        $lines[] = '                return \omnibuf_native_encode($schemaId, $this, $deterministic);';
-        $lines[] = '            }';
-        $lines[] = '            if ($schemaId === -2) {';
-        $lines[] = '                $resolved = self::nativeSchemaId();';
-        $lines[] = '                if ($resolved !== null) {';
-        $lines[] = '                    return \omnibuf_native_encode($resolved, $this, $deterministic);';
-        $lines[] = '                }';
-        $lines[] = '            }';
-        $lines[] = '        }';
-        $lines[] = '        $enc = new Encoder();';
-        $lines[] = '        if ($selfDescribing) {';
-        $lines[] = '            self::schemaMeta()->writeTo($enc, true);';
-        $lines[] = '        }';
-        $lines[] = '        $this->marshalTo($enc, $deterministic);';
-        $lines[] = '        return $enc->finish();';
-        $lines[] = '    }';
-        $lines[] = '';
 
         // marshalTo (hot-path inlined!)
         $lines[] = '    public function marshalTo(Encoder $enc, bool $deterministic = false): void';

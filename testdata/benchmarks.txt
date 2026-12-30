@@ -7,55 +7,55 @@ Workload: 11-field PeerUpdate (365B OmniBuf, 341B Protobuf) + >16 KiB stress cas
 
 | Codec / Operation | Latency (ns/op) | Throughput (ops/sec) | Wire Size (B) | vs Baseline |
 |---|---:|---:|---:|---:|
-| OmniBuf (Generated) | 344 ns | 2,909,928 | 365 | 1.00x (baseline) |
-| OmniBuf (Attributes) | 389 ns | 2,572,284 | 366 | 1.13x slower |
-| google/protobuf (C ext) | 394 ns | 2,536,579 | 341 | 1.15x slower |
-| google/protobuf (pure PHP) | 89,342 ns | 11,193 | 341 | 259.72x slower |
-| json_encode (stdlib) | 1,395 ns | 716,909 | 803 | 4.06x slower |
+| OmniBuf (Generated) | 160 ns | 6,268,354 | 365 | 1.00x (baseline) |
+| OmniBuf (Attributes) | 474 ns | 2,111,160 | 366 | 2.96x slower |
+| google/protobuf (C ext) | 553 ns | 1,808,078 | 341 | 3.46x slower |
+| google/protobuf (pure PHP) | 146,727 ns | 6,815 | 341 | 917.04x slower |
+| json_encode (stdlib) | 1,832 ns | 546,000 | 803 | 11.45x slower |
 
 ### 2. Full Message Decode Speed
 
 | Codec / Operation | Latency (ns/op) | Throughput (ops/sec) | vs Baseline |
 |---|---:|---:|---:|
-| OmniBuf (Generated) | 1,669 ns | 599,088 | 1.00x (baseline) |
-| OmniBuf (Attributes) | 1,756 ns | 569,583 | 1.05x slower |
-| google/protobuf (C ext) | 3,612 ns | 276,856 | 2.16x slower |
-| google/protobuf (pure PHP) | 49,880 ns | 20,048 | 29.89x slower |
-| json_decode (stdlib) | 4,265 ns | 234,475 | 2.56x slower |
+| OmniBuf (Generated) | 2,363 ns | 423,116 | 1.00x (baseline) |
+| OmniBuf (Attributes) | 2,500 ns | 399,970 | 1.06x slower |
+| google/protobuf (C ext) | 4,786 ns | 208,943 | 2.03x slower |
+| google/protobuf (pure PHP) | 65,947 ns | 15,164 | 27.91x slower |
+| json_decode (stdlib) | 5,508 ns | 181,547 | 2.33x slower |
 
 ### 3. Read a Single Nested Field
 
 | Codec / Operation | Latency (ns/op) | Throughput (ops/sec) | vs Baseline |
 |---|---:|---:|---:|
-| OmniBuf (Generated) | 400 ns | 2,501,898 | 1.00x (baseline) |
-| google/protobuf (C ext) | 826 ns | 1,210,689 | 2.06x slower |
-| google/protobuf (pure PHP) | 46,924 ns | 21,311 | 117.31x slower |
-| json_decode (stdlib) | 3,813 ns | 262,268 | 9.53x slower |
+| OmniBuf (Generated) | 558 ns | 1,793,062 | 1.00x (baseline) |
+| google/protobuf (C ext) | 1,438 ns | 695,579 | 2.58x slower |
+| google/protobuf (pure PHP) | 61,348 ns | 16,300 | 109.94x slower |
+| json_decode (stdlib) | 4,843 ns | 206,480 | 8.68x slower |
 
 ### 4. Selective Single-Field Mutation
 
 | Codec / Operation | Latency (ns/op) | Throughput (ops/sec) | vs Baseline |
 |---|---:|---:|---:|
-| OmniBuf (Generated) | 879 ns | 1,137,419 | 1.00x (baseline) |
-| google/protobuf (C ext) | 1,329 ns | 752,686 | 1.51x slower |
-| google/protobuf (pure PHP) | 140,489 ns | 7,118 | 159.83x slower |
-| json (stdlib) | 5,096 ns | 196,220 | 5.80x slower |
+| OmniBuf (Generated) | 1,247 ns | 802,153 | 1.00x (baseline) |
+| google/protobuf (C ext) | 1,950 ns | 512,909 | 1.56x slower |
+| google/protobuf (pure PHP) | 183,517 ns | 5,449 | 147.17x slower |
+| json (stdlib) | 7,016 ns | 142,522 | 5.63x slower |
 
 ### 5. Large Embedded Message Encode
 
 | Codec / Operation | Latency (ns/op) | Throughput (ops/sec) | Wire Size (B) | vs Baseline |
 |---|---:|---:|---:|---:|
-| OmniBuf (Generated) | 1,480 ns | 675,640 | 39255 | 1.00x (baseline) |
-| OmniBuf (Attributes) | 1,540 ns | 649,505 | 39256 | 1.04x slower |
-| google/protobuf (C ext) | 2,071 ns | 482,900 | 39227 | 1.40x slower |
-| google/protobuf (pure PHP) | 1,157,967 ns | 864 | 39227 | 782.41x slower |
-| json_encode (stdlib) | 23,444 ns | 42,654 | 39681 | 15.84x slower |
+| OmniBuf (Generated) | 3,154 ns | 317,041 | 39255 | 1.00x (baseline) |
+| OmniBuf (Attributes) | 3,649 ns | 274,019 | 39256 | 1.16x slower |
+| google/protobuf (C ext) | 2,659 ns | 376,052 | 39227 | 1.19x faster |
+| google/protobuf (pure PHP) | 1,516,217 ns | 660 | 39227 | 480.73x slower |
+| json_encode (stdlib) | 30,514 ns | 32,772 | 39681 | 9.67x slower |
 
 ### 6. Embedded Message Growth
 
 | Codec / Operation | Latency (ns/op) | Throughput (ops/sec) | vs Baseline |
 |---|---:|---:|---:|
-| OmniBuf (Generated) | 4,782 ns | 209,134 | 1.00x (baseline) |
-| google/protobuf (C ext) | 5,665 ns | 176,522 | 1.18x slower |
-| google/protobuf (pure PHP) | 1,135,498 ns | 881 | 237.45x slower |
-| json (stdlib) | 30,647 ns | 32,630 | 6.41x slower |
+| OmniBuf (Generated) | 6,337 ns | 157,796 | 1.00x (baseline) |
+| google/protobuf (C ext) | 8,078 ns | 123,799 | 1.27x slower |
+| google/protobuf (pure PHP) | 1,504,141 ns | 665 | 237.36x slower |
+| json (stdlib) | 40,124 ns | 24,923 | 6.33x slower |

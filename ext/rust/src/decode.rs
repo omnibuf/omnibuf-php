@@ -13,10 +13,12 @@ use omnibuf_core::wire::{
 };
 
 use crate::decode_exception;
-use crate::schema::{ElemKind, FieldDef, FieldKind, ScalarKind, get_schema};
+use crate::schema::{
+    DecodeField, DecodeSchemaInfo, ElemKind, FieldKind, ScalarKind, get_decode_info,
+};
 
 #[inline]
-fn set_field_zval(obj: &mut ZendObject, f: &FieldDef, mut value: Zval) -> PhpResult<()> {
+fn set_field_zval(obj: &mut ZendObject, f: &DecodeField, mut value: Zval) -> PhpResult<()> {
     if let Some(name_ptr) = f.prop_name_ptr {
         // SAFETY: `obj.handlers` is a valid Zend object handlers table and `name_ptr` is the
         // interned `zend_string*` owned by `schema.ce`. `write_property` enforces PHP 8 typed-property,
@@ -31,7 +33,8 @@ fn set_field_zval(obj: &mut ZendObject, f: &FieldDef, mut value: Zval) -> PhpRes
         }
         return Ok(());
     }
-    let res = obj.set_property(&f.prop, value);
+    let prop = f.fallback_prop.as_deref().unwrap_or("");
+    let res = obj.set_property(prop, value);
     if ExecutorGlobals::has_exception() {
         return Err(PhpException::from_message(String::new()));
     }
@@ -39,7 +42,10 @@ fn set_field_zval(obj: &mut ZendObject, f: &FieldDef, mut value: Zval) -> PhpRes
 }
 
 #[inline]
-fn read_field_zval_for_merge<'a>(obj: &'a ZendObject, f: &FieldDef) -> PhpResult<Option<&'a Zval>> {
+fn read_field_zval_for_merge<'a>(
+    obj: &'a ZendObject,
+    f: &DecodeField,
+) -> PhpResult<Option<&'a Zval>> {
     if let Some(offset) = f.prop_offset {
         // SAFETY: `obj` was verified against `schema.ce`, and `offset` is a non-static slot.
         let zval =
@@ -49,10 +55,8 @@ fn read_field_zval_for_merge<'a>(obj: &'a ZendObject, f: &FieldDef) -> PhpResult
         }
         return Ok(Some(zval.dereference()));
     }
-    let val = obj
-        .get_property::<&Zval>(&f.prop)
-        .ok()
-        .map(Zval::dereference);
+    let prop = f.fallback_prop.as_deref().unwrap_or("");
+    let val = obj.get_property::<&Zval>(prop).ok().map(Zval::dereference);
     if ExecutorGlobals::has_exception() {
         return Err(PhpException::from_message(String::new()));
     }
@@ -536,7 +540,7 @@ fn read_elem_zval(
 
 fn decode_into_object(
     raw: &[u8],
-    schema_id: usize,
+    schema: &DecodeSchemaInfo,
     obj: &mut ZendObject,
     depth: usize,
     limits: &mut DecodeLimits,
@@ -544,8 +548,6 @@ fn decode_into_object(
     if depth > limits.max_depth {
         return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
     }
-    let schema =
-        get_schema(schema_id).ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
     if !std::ptr::eq(obj.ce as *const _, schema.ce as *const _) {
         return Err(decode_exception("omnibuf: target object class mismatch"));
     }
@@ -565,12 +567,10 @@ fn decode_into_object(
             continue;
         }
 
-        let Some(fidx) = schema.field_index(field_num) else {
+        let Some(f) = schema.field(field_num) else {
             pos = validate_value_with_limits(raw, pos, wt, depth, limits)?;
             continue;
         };
-
-        let f = &schema.fields[fidx];
 
         if let FieldKind::Scalar(ScalarKind::Bool) = f.kind {
             if wt == WIRE_BOOL_FALSE || wt == WIRE_BOOL_TRUE {
@@ -597,7 +597,7 @@ fn decode_into_object(
             FieldKind::SubMsg(sub_id) => {
                 let len = read_len_usize(raw, &mut pos)?;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
-                let sub_schema = get_schema(sub_id)
+                let sub_schema = get_decode_info(sub_id)
                     .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
                 let mut merged = false;
                 if let Some(existing_zval) = read_field_zval_for_merge(obj, f)?
@@ -607,12 +607,12 @@ fn decode_into_object(
                     if let Some(existing_obj) = cloned.object_mut()
                         && std::ptr::eq(existing_obj.ce as *const _, sub_schema.ce as *const _)
                     {
-                        decode_into_object(body, sub_id, existing_obj, depth + 1, limits)?;
+                        decode_into_object(body, &sub_schema, existing_obj, depth + 1, limits)?;
                         merged = true;
                     }
                 }
                 if !merged {
-                    let sub_obj = decode_new_object(body, sub_id, depth + 1, limits)?;
+                    let sub_obj = decode_new_object_with(body, &sub_schema, depth + 1, limits)?;
                     let zval = sub_obj
                         .into_zval(false)
                         .map_err(|_| decode_exception("omnibuf: failed to build submsg zval"))?;
@@ -666,10 +666,31 @@ fn decode_into_object(
                     ZendHashTable::with_capacity(count.min(1024) as u32)
                 };
 
-                for _ in 0..count {
-                    let item = read_elem_zval(body, &mut bpos, elem_kind, depth + 1, limits)?;
-                    ht.push(item)
-                        .map_err(|_| decode_exception("omnibuf: failed to append array item"))?;
+                match elem_kind {
+                    ElemKind::SubMsg(sub_id) => {
+                        let sub_schema = get_decode_info(sub_id)
+                            .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                        for _ in 0..count {
+                            let slen = read_len_usize(body, &mut bpos)?;
+                            let sbody = read_bytes_slice(body, &mut bpos, slen)?;
+                            let item_obj =
+                                decode_new_object_with(sbody, &sub_schema, depth + 1, limits)?;
+                            let item = item_obj.into_zval(false).map_err(|_| {
+                                decode_exception("omnibuf: failed to convert submessage object")
+                            })?;
+                            ht.push(item).map_err(|_| {
+                                decode_exception("omnibuf: failed to append array item")
+                            })?;
+                        }
+                    }
+                    ElemKind::Scalar(scalar) => {
+                        for _ in 0..count {
+                            let item = read_scalar_zval(body, &mut bpos, scalar)?;
+                            ht.push(item).map_err(|_| {
+                                decode_exception("omnibuf: failed to append array item")
+                            })?;
+                        }
+                    }
                 }
                 if bpos != body.len() {
                     return Err(decode_exception("omnibuf: trailing bytes in WireArray"));
@@ -736,6 +757,20 @@ fn decode_into_object(
     Ok(())
 }
 
+fn decode_new_object_with(
+    raw: &[u8],
+    schema: &DecodeSchemaInfo,
+    depth: usize,
+    limits: &mut DecodeLimits,
+) -> PhpResult<ZBox<ZendObject>> {
+    if depth > limits.max_depth {
+        return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
+    }
+    let mut obj = ZendObject::new(schema.ce);
+    decode_into_object(raw, schema, &mut obj, depth, limits)?;
+    Ok(obj)
+}
+
 fn decode_new_object(
     raw: &[u8],
     schema_id: usize,
@@ -746,10 +781,8 @@ fn decode_new_object(
         return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
     }
     let schema =
-        get_schema(schema_id).ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
-    let mut obj = ZendObject::new(schema.ce);
-    decode_into_object(raw, schema_id, &mut obj, depth, limits)?;
-    Ok(obj)
+        get_decode_info(schema_id).ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+    decode_new_object_with(raw, &schema, depth, limits)
 }
 
 pub fn decode_with_schema(
