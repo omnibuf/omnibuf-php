@@ -450,7 +450,8 @@ final class OpaqueTestEditions2024
         $enc->buf .= "\x0a\x01";
         $enc->writeVarint(\count($entries));
         foreach ($entries as $k => $v) {
-            $enc->writeVarint(\strlen($k)); $enc->buf .= $k;
+            $ks = (string) $k;
+            $enc->writeVarint(\strlen($ks)); $enc->buf .= $ks;
             $enc->writeSintRaw(($v << 32) >> 32);
         }
         $enc->endContainer();

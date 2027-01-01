@@ -378,7 +378,8 @@ final class TestEditions2024 extends NativeMessage implements GeneratedMessage
             $enc->buf .= "\x0a\x01";
             $enc->writeVarint(\count($entries));
             foreach ($entries as $k => $v) {
-                $enc->writeVarint(\strlen($k)); $enc->buf .= $k;
+                $ks = (string) $k;
+                $enc->writeVarint(\strlen($ks)); $enc->buf .= $ks;
                 $enc->writeSintRaw(($v << 32) >> 32);
             }
             $enc->endContainer();

@@ -339,7 +339,8 @@ final class OpaqueTestAllTypes
         $enc->buf .= "\x0a\x00";
         $enc->writeVarint(\count($entries));
         foreach ($entries as $k => $v) {
-            $enc->writeVarint(\strlen($k)); $enc->buf .= $k;
+            $ks = (string) $k;
+            $enc->writeVarint(\strlen($ks)); $enc->buf .= $ks;
             $enc->writeVarint($v);
         }
         $enc->endContainer();

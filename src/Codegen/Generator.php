@@ -740,7 +740,12 @@ final class Generator
             $lines[] = '            $enc->buf .= ' . $this->phpStringLiteral(\chr($kWt) . \chr($vWt)) . ';';
             $lines[] = '            $enc->writeVarint(\count($entries));';
             $lines[] = '            foreach ($entries as $k => $v) {';
-            $lines[] = '                ' . $this->emitWriteItem('$k', $keyF, $isEditions);
+            if ((int) $keyF->getType() === Type::TYPE_STRING) {
+                $lines[] = '                $ks = (string) $k;';
+                $lines[] = '                ' . $this->emitWriteItem('$ks', $keyF, $isEditions);
+            } else {
+                $lines[] = '                ' . $this->emitWriteItem('$k', $keyF, $isEditions);
+            }
             $lines[] = '                ' . $this->emitWriteItem('$v', $valF, $isEditions);
             $lines[] = '            }';
             $lines[] = '            $enc->endContainer();';
@@ -1171,7 +1176,12 @@ final class Generator
             $lines[] = '        $enc->buf .= ' . $this->phpStringLiteral(\chr($kWt) . \chr($vWt)) . ';';
             $lines[] = '        $enc->writeVarint(\count($entries));';
             $lines[] = '        foreach ($entries as $k => $v) {';
-            $lines[] = '            ' . $this->emitWriteItem('$k', $keyF, $isEditions);
+            if ((int) $keyF->getType() === Type::TYPE_STRING) {
+                $lines[] = '            $ks = (string) $k;';
+                $lines[] = '            ' . $this->emitWriteItem('$ks', $keyF, $isEditions);
+            } else {
+                $lines[] = '            ' . $this->emitWriteItem('$k', $keyF, $isEditions);
+            }
             $lines[] = '            ' . $this->emitWriteItem('$v', $valF, $isEditions);
             $lines[] = '        }';
             $lines[] = '        $enc->endContainer();';
