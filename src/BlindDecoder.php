@@ -556,11 +556,7 @@ final class BlindDecoder
                 $hasNonFinite = true;
                 return 'null';
             }
-            if ($val === 0.0) {
-                return (pack('e', $val) === "\x00\x00\x00\x00\x00\x00\x00\x80") ? '-0' : '0';
-            }
-            $encoded = json_encode($val);
-            return $encoded !== false ? $encoded : '0';
+            return self::formatCanonicalFloat($val);
         }
         if (\is_bool($val)) {
             return $val ? 'true' : 'false';
@@ -613,5 +609,67 @@ final class BlindDecoder
             return "[\n" . implode(",\n", $parts) . "\n{$currentIndent}]";
         }
         return 'null';
+    }
+
+    /**
+     * Formats a finite IEEE-754 float using RFC 8785 / ECMAScript Number.prototype.toString() rules:
+     * fixed decimal notation for magnitudes in [1e-6, 1e21) and shortest scientific notation outside.
+     */
+    private static function formatCanonicalFloat(float $val): string
+    {
+        if ($val === 0.0) {
+            return (pack('e', $val) === "\x00\x00\x00\x00\x00\x00\x00\x80") ? '-0' : '0';
+        }
+        $raw = json_encode($val);
+        if ($raw === false) {
+            return '0';
+        }
+        $sign = '';
+        if ($raw[0] === '-') {
+            $sign = '-';
+            $raw = substr($raw, 1);
+        }
+        $exp = 0;
+        $ePos = stripos($raw, 'e');
+        if ($ePos !== false) {
+            $exp = (int) substr($raw, $ePos + 1);
+            $raw = substr($raw, 0, $ePos);
+        }
+        $dotPos = strpos($raw, '.');
+        if ($dotPos !== false) {
+            $intPart = substr($raw, 0, $dotPos);
+            $fracPart = substr($raw, $dotPos + 1);
+            $digits = $intPart . $fracPart;
+            $exp += \strlen($intPart) - 1;
+        } else {
+            $digits = $raw;
+            $exp += \strlen($raw) - 1;
+        }
+
+        $digitsLen = \strlen($digits);
+        $firstNonZero = 0;
+        while ($firstNonZero < $digitsLen && $digits[$firstNonZero] === '0') {
+            $firstNonZero++;
+        }
+        if ($firstNonZero >= $digitsLen) {
+            return $sign === '-' ? '-0' : '0';
+        }
+        $exp -= $firstNonZero;
+        $digits = rtrim(substr($digits, $firstNonZero), '0');
+        $len = \strlen($digits);
+
+        if ($exp >= -6 && $exp < 21) {
+            if ($exp < 0) {
+                return $sign . '0.' . str_repeat('0', -$exp - 1) . $digits;
+            }
+            if ($exp >= $len - 1) {
+                return $sign . $digits . str_repeat('0', $exp + 1 - $len);
+            }
+            return $sign . substr($digits, 0, $exp + 1) . '.' . substr($digits, $exp + 1);
+        }
+
+        $mantissa = $len === 1 ? $digits : $digits[0] . '.' . substr($digits, 1);
+        $expSign = $exp >= 0 ? '+' : '-';
+        return $sign . $mantissa . 'e' . $expSign . abs($exp);
     }
 }
