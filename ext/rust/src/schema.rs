@@ -4,7 +4,10 @@ use std::ptr;
 use std::rc::Rc;
 
 use ext_php_rs::PHP_ZTS;
-use ext_php_rs::ffi::{ZEND_ACC_STATIC, zend_property_info, zend_string};
+use ext_php_rs::ffi::{
+    _ZEND_TYPE_NAME_BIT, IS_ARRAY, IS_DOUBLE, IS_LONG, IS_OBJECT, IS_STRING, MAY_BE_BOOL,
+    ZEND_ACC_STATIC, zend_property_info, zend_string, zend_type,
+};
 use ext_php_rs::prelude::*;
 use ext_php_rs::types::ZendHashTable;
 use ext_php_rs::zend::ClassEntry;
@@ -18,6 +21,8 @@ use crate::encode_exception;
 
 pub const MAX_FIELD_NUMBER: u32 = 536_870_911;
 pub const UNSUPPORTED_SCHEMA: usize = usize::MAX;
+const ZEND_ACC_READONLY_BIT: u32 = 1 << 7;
+const ZEND_TYPE_LIST_BIT: u32 = 1 << 22;
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +206,7 @@ pub struct DecodeField {
     pub kind: FieldKind,
     pub prop_name_ptr: Option<*mut zend_string>,
     pub prop_offset: Option<usize>,
+    pub direct_offset: Option<usize>,
     pub fallback_prop: Option<String>,
 }
 
@@ -237,6 +243,7 @@ pub struct SchemaDef {
     pub max_scalar_reserve: usize,
     pub is_leaf: bool,
     pub tree_all_direct_props: bool,
+    pub tree_all_direct_decode: bool,
     pub decode_info: Rc<DecodeSchemaInfo>,
 }
 
@@ -406,19 +413,22 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
         ));
     }
 
-    let (schema_count, leaf_flags) = SCHEMAS.with(|cell| {
+    let (schema_count, leaf_flags, schema_ces) = SCHEMAS.with(|cell| {
         let reg = cell.borrow();
         let flags: Vec<bool> = reg.schemas.iter().map(|s| s.is_leaf).collect();
-        (reg.schemas.len(), flags)
+        let ces: Vec<&'static ClassEntry> = reg.schemas.iter().map(|s| s.ce).collect();
+        (reg.schemas.len(), flags, ces)
     });
     let next_id = schema_count;
 
     let mut fields = Vec::with_capacity(fields_ht.len());
+    let mut direct_decode_offsets = Vec::with_capacity(fields_ht.len());
     let mut encode_fields = Vec::with_capacity(fields_ht.len());
     // 16-byte headroom cushion so branchless 4B tag writes never underflow `RevBuf::base`.
     let mut max_scalar_reserve = 16usize;
     let mut is_leaf = true;
     let mut all_direct_props = true;
+    let mut all_direct_decode = true;
     let mut child_ids = Vec::new();
     let mut fast_lookup = [u16::MAX; 64];
     let mut overflow_lookup = HashMap::new();
@@ -509,7 +519,22 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
             }
         };
 
-        let (prop_name_ptr, prop_offset) = resolve_property_info(ce, &prop)?;
+        let sub_ce = match kind {
+            FieldKind::SubMsg(id) => {
+                if id == next_id {
+                    Some(ce)
+                } else {
+                    schema_ces.get(id).copied()
+                }
+            }
+            _ => None,
+        };
+        let (prop_name_ptr, prop_offset, direct_offset) =
+            resolve_property_info(ce, &prop, kind, sub_ce)?;
+        if direct_offset.is_none() {
+            all_direct_decode = false;
+        }
+        direct_decode_offsets.push(direct_offset);
 
         let (tag_bytes, tag_len) = precompute_tag(number, kind.wire_type());
         let (bool_true_tag_bytes, bool_true_tag_len) =
@@ -628,12 +653,23 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
                         .is_some_and(|child| child.tree_all_direct_props)
             });
 
+        let tree_all_direct_decode = all_direct_decode
+            && child_ids.iter().all(|&cid| {
+                cid == next_id
+                    || reg
+                        .schemas
+                        .get(cid)
+                        .is_some_and(|child| child.tree_all_direct_decode)
+            });
+
         let decode_fields: Box<[DecodeField]> = fields
             .iter()
-            .map(|f| DecodeField {
+            .zip(direct_decode_offsets.iter())
+            .map(|(f, &direct_offset)| DecodeField {
                 kind: f.kind,
                 prop_name_ptr: f.prop_name_ptr,
                 prop_offset: f.prop_offset,
+                direct_offset,
                 fallback_prop: if f.prop_name_ptr.is_none() || f.prop_offset.is_none() {
                     Some(f.prop.clone())
                 } else {
@@ -656,6 +692,7 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
             max_scalar_reserve,
             is_leaf,
             tree_all_direct_props,
+            tree_all_direct_decode,
             decode_info,
         };
 
@@ -682,19 +719,77 @@ pub fn register_schema(class_name: String, fields_ht: &ZendHashTable) -> PhpResu
     })
 }
 
+fn is_zend_type_compatible(
+    ty: &zend_type,
+    kind: FieldKind,
+    sub_ce: Option<&'static ClassEntry>,
+) -> bool {
+    // Untyped property accepts any value.
+    if ty.type_mask == 0 && ty.ptr.is_null() {
+        return true;
+    }
+    let mask = ty.type_mask;
+    match kind {
+        FieldKind::Scalar(
+            ScalarKind::Uint32
+            | ScalarKind::Uint64
+            | ScalarKind::Sint32
+            | ScalarKind::Sint64
+            | ScalarKind::Fixed32
+            | ScalarKind::Fixed64
+            | ScalarKind::Sfixed32
+            | ScalarKind::Sfixed64,
+        ) => (mask & (1 << IS_LONG)) != 0,
+        FieldKind::Scalar(ScalarKind::Bool) => (mask & MAY_BE_BOOL) == MAY_BE_BOOL,
+        FieldKind::Scalar(ScalarKind::Float32 | ScalarKind::Float64) => {
+            (mask & (1 << IS_DOUBLE)) != 0
+        }
+        FieldKind::Scalar(ScalarKind::String | ScalarKind::Bytes) => {
+            (mask & (1 << IS_STRING)) != 0
+        }
+        FieldKind::Array(_) | FieldKind::Map { .. } => (mask & (1 << IS_ARRAY)) != 0,
+        FieldKind::SubMsg(_) => {
+            if (mask & (1 << IS_OBJECT)) != 0 {
+                return true;
+            }
+            if (mask & _ZEND_TYPE_NAME_BIT) != 0
+                && (mask & ZEND_TYPE_LIST_BIT) == 0
+                && !ty.ptr.is_null()
+                && let Some(target_ce) = sub_ce
+                && !target_ce.name.is_null()
+            {
+                // SAFETY: `_ZEND_TYPE_NAME_BIT` without `ZEND_TYPE_LIST_BIT` guarantees
+                // `ty.ptr` is a valid `zend_string*`, and `target_ce.name` is a valid `zend_string*`.
+                let prop_zstr = unsafe { &*(ty.ptr as *const zend_string) };
+                let ce_zstr = unsafe { &*target_ce.name };
+                let prop_bytes = unsafe {
+                    std::slice::from_raw_parts(prop_zstr.val.as_ptr() as *const u8, prop_zstr.len)
+                };
+                let ce_bytes = unsafe {
+                    std::slice::from_raw_parts(ce_zstr.val.as_ptr() as *const u8, ce_zstr.len)
+                };
+                return prop_bytes.eq_ignore_ascii_case(ce_bytes);
+            }
+            false
+        }
+    }
+}
+
 fn resolve_property_info(
     ce: &'static ClassEntry,
     prop: &str,
-) -> PhpResult<(Option<*mut zend_string>, Option<usize>)> {
+    kind: FieldKind,
+    sub_ce: Option<&'static ClassEntry>,
+) -> PhpResult<(Option<*mut zend_string>, Option<usize>, Option<usize>)> {
     // SAFETY: `ce.properties_info` is a valid Zend HashTable owned by the static ClassEntry.
     let props_ht = unsafe { &*(&raw const ce.properties_info as *const ZendHashTable) };
     let Some(entry_zval) = props_ht.get(prop) else {
-        return Ok((None, None));
+        return Ok((None, None, None));
     };
     // SAFETY: Entries in `ce.properties_info` are IS_PTR zvals pointing to `zend_property_info`.
     let pinfo_ptr = unsafe { entry_zval.value.ptr as *const zend_property_info };
     if pinfo_ptr.is_null() {
-        return Ok((None, None));
+        return Ok((None, None, None));
     }
     // SAFETY: Non-null `zend_property_info` pointer lives for the lifetime of the ClassEntry.
     let pinfo = unsafe { &*pinfo_ptr };
@@ -711,7 +806,16 @@ fn resolve_property_info(
     } else {
         Some(pinfo.offset as usize)
     };
-    Ok((name_ptr, offset))
+    let direct_offset = if let Some(off) = offset
+        && (pinfo.flags & ZEND_ACC_READONLY_BIT) == 0
+        && pinfo.hooks.is_null()
+        && is_zend_type_compatible(&pinfo.type_, kind, sub_ce)
+    {
+        Some(off)
+    } else {
+        None
+    };
+    Ok((name_ptr, offset, direct_offset))
 }
 
 #[cfg(test)]

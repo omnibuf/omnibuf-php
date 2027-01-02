@@ -1,6 +1,10 @@
 use ext_php_rs::boxed::ZBox;
 use ext_php_rs::convert::IntoZval;
-use ext_php_rs::ffi::ext_php_rs_set_known_valid_utf8;
+use ext_php_rs::ffi::{
+    GC_IMMUTABLE, IS_ARRAY, IS_DOUBLE, IS_FALSE, IS_LONG, IS_REFERENCE, IS_STRING, IS_TRUE,
+    IS_TYPE_REFCOUNTED, ext_php_rs_set_known_valid_utf8, zval_ptr_dtor,
+};
+use ext_php_rs::flags::ZvalTypeFlags;
 use ext_php_rs::prelude::*;
 use ext_php_rs::types::{ArrayKey, ZendHashTable, ZendObject, ZendStr, Zval};
 use ext_php_rs::zend::ExecutorGlobals;
@@ -14,11 +18,13 @@ use omnibuf_core::wire::{
 
 use crate::decode_exception;
 use crate::schema::{
-    DecodeField, DecodeSchemaInfo, ElemKind, FieldKind, ScalarKind, get_decode_info,
+    DecodeField, DecodeSchemaInfo, ElemKind, FieldKind, ScalarKind, SchemaDef, get_decode_info,
+    with_schemas,
 };
 
-#[inline]
-fn set_field_zval(obj: &mut ZendObject, f: &DecodeField, mut value: Zval) -> PhpResult<()> {
+#[cold]
+#[inline(never)]
+fn set_field_zval_slow(obj: &mut ZendObject, f: &DecodeField, mut value: Zval) -> PhpResult<()> {
     if let Some(name_ptr) = f.prop_name_ptr {
         // SAFETY: `obj.handlers` is a valid Zend object handlers table and `name_ptr` is the
         // interned `zend_string*` owned by `schema.ce`. `write_property` enforces PHP 8 typed-property,
@@ -39,6 +45,144 @@ fn set_field_zval(obj: &mut ZendObject, f: &DecodeField, mut value: Zval) -> Php
         return Err(PhpException::from_message(String::new()));
     }
     res.map_err(|_| decode_exception("omnibuf: failed to set property"))
+}
+
+#[inline(always)]
+unsafe fn release_slot_if_refcounted(slot: *mut Zval) {
+    // SAFETY: `slot` points to a valid Zval in `obj`'s properties_table.
+    if (unsafe { (*slot).u1.v.type_flags } & (IS_TYPE_REFCOUNTED as u8)) != 0 {
+        unsafe { zval_ptr_dtor(slot) };
+    }
+}
+
+#[inline(always)]
+fn set_field_long(obj: &mut ZendObject, f: &DecodeField, v: i64) -> PhpResult<()> {
+    if let Some(offset) = f.direct_offset {
+        let slot = unsafe { (obj as *mut ZendObject as *mut u8).add(offset) as *mut Zval };
+        if unsafe { (*slot).u1.v.type_ } != IS_REFERENCE as u8 {
+            unsafe {
+                release_slot_if_refcounted(slot);
+                (*slot).value.lval = v;
+                (*slot).u1.type_info = IS_LONG;
+            }
+            return Ok(());
+        }
+    }
+    let mut zv = Zval::new();
+    zv.set_long(v);
+    set_field_zval_slow(obj, f, zv)
+}
+
+#[inline(always)]
+fn set_field_double(obj: &mut ZendObject, f: &DecodeField, v: f64) -> PhpResult<()> {
+    if let Some(offset) = f.direct_offset {
+        let slot = unsafe { (obj as *mut ZendObject as *mut u8).add(offset) as *mut Zval };
+        if unsafe { (*slot).u1.v.type_ } != IS_REFERENCE as u8 {
+            unsafe {
+                release_slot_if_refcounted(slot);
+                (*slot).value.dval = v;
+                (*slot).u1.type_info = IS_DOUBLE;
+            }
+            return Ok(());
+        }
+    }
+    let mut zv = Zval::new();
+    zv.set_double(v);
+    set_field_zval_slow(obj, f, zv)
+}
+
+#[inline(always)]
+fn set_field_bool(obj: &mut ZendObject, f: &DecodeField, v: bool) -> PhpResult<()> {
+    if let Some(offset) = f.direct_offset {
+        let slot = unsafe { (obj as *mut ZendObject as *mut u8).add(offset) as *mut Zval };
+        if unsafe { (*slot).u1.v.type_ } != IS_REFERENCE as u8 {
+            unsafe {
+                release_slot_if_refcounted(slot);
+                (*slot).u1.type_info = if v { IS_TRUE } else { IS_FALSE };
+            }
+            return Ok(());
+        }
+    }
+    let mut zv = Zval::new();
+    zv.set_bool(v);
+    set_field_zval_slow(obj, f, zv)
+}
+
+#[inline(always)]
+fn set_field_zend_str(obj: &mut ZendObject, f: &DecodeField, zstr: ZBox<ZendStr>) -> PhpResult<()> {
+    if let Some(offset) = f.direct_offset {
+        let slot = unsafe { (obj as *mut ZendObject as *mut u8).add(offset) as *mut Zval };
+        if unsafe { (*slot).u1.v.type_ } != IS_REFERENCE as u8 {
+            let raw = zstr.into_raw();
+            let is_immutable = (unsafe { (*raw).gc.u.type_info } & GC_IMMUTABLE) != 0;
+            unsafe {
+                release_slot_if_refcounted(slot);
+                (*slot).value.str_ = raw;
+                (*slot).u1.type_info = if is_immutable {
+                    IS_STRING
+                } else {
+                    ZvalTypeFlags::StringEx.bits()
+                };
+            }
+            return Ok(());
+        }
+    }
+    let mut zv = Zval::new();
+    zv.set_zend_string(zstr);
+    set_field_zval_slow(obj, f, zv)
+}
+
+#[inline(always)]
+fn set_field_hashtable(
+    obj: &mut ZendObject,
+    f: &DecodeField,
+    ht: ZBox<ZendHashTable>,
+) -> PhpResult<()> {
+    if let Some(offset) = f.direct_offset {
+        let slot = unsafe { (obj as *mut ZendObject as *mut u8).add(offset) as *mut Zval };
+        if unsafe { (*slot).u1.v.type_ } != IS_REFERENCE as u8 {
+            let raw = ht.into_raw();
+            let is_immutable = (unsafe { (*raw).gc.u.type_info } & GC_IMMUTABLE) != 0;
+            unsafe {
+                release_slot_if_refcounted(slot);
+                (*slot).value.arr = raw;
+                (*slot).u1.type_info = if is_immutable {
+                    IS_ARRAY
+                } else {
+                    ZvalTypeFlags::ArrayEx.bits()
+                };
+            }
+            return Ok(());
+        }
+    }
+    let zv = ht
+        .into_zval(false)
+        .map_err(|_| decode_exception("omnibuf: failed to build array zval"))?;
+    set_field_zval_slow(obj, f, zv)
+}
+
+#[inline(always)]
+fn set_field_object(
+    obj: &mut ZendObject,
+    f: &DecodeField,
+    sub_obj: ZBox<ZendObject>,
+) -> PhpResult<()> {
+    if let Some(offset) = f.direct_offset {
+        let slot = unsafe { (obj as *mut ZendObject as *mut u8).add(offset) as *mut Zval };
+        if unsafe { (*slot).u1.v.type_ } != IS_REFERENCE as u8 {
+            let raw = sub_obj.into_raw();
+            unsafe {
+                release_slot_if_refcounted(slot);
+                (*slot).value.obj = raw;
+                (*slot).u1.type_info = ZvalTypeFlags::ObjectEx.bits();
+            }
+            return Ok(());
+        }
+    }
+    let zv = sub_obj
+        .into_zval(false)
+        .map_err(|_| decode_exception("omnibuf: failed to build submsg zval"))?;
+    set_field_zval_slow(obj, f, zv)
 }
 
 #[inline]
@@ -523,6 +667,7 @@ fn read_elem_zval(
     raw: &[u8],
     pos: &mut usize,
     elem: ElemKind,
+    schemas: Option<&[SchemaDef]>,
     depth: usize,
     limits: &mut DecodeLimits,
 ) -> PhpResult<Zval> {
@@ -531,9 +676,97 @@ fn read_elem_zval(
         ElemKind::SubMsg(sub_id) => {
             let len = read_len_usize(raw, pos)?;
             let body = read_bytes_slice(raw, pos, len)?;
-            let obj = decode_new_object(body, sub_id, depth + 1, limits)?;
+            let obj = if let Some(all) = schemas {
+                let sub = all
+                    .get(sub_id)
+                    .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                decode_new_object_with(body, &sub.decode_info, schemas, depth + 1, limits)?
+            } else {
+                decode_new_object(body, sub_id, depth + 1, limits)?
+            };
             obj.into_zval(false)
                 .map_err(|_| decode_exception("omnibuf: failed to convert submessage object"))
+        }
+    }
+}
+
+#[inline(always)]
+fn decode_scalar_into_field(
+    raw: &[u8],
+    pos: &mut usize,
+    scalar: ScalarKind,
+    obj: &mut ZendObject,
+    f: &DecodeField,
+) -> PhpResult<()> {
+    match scalar {
+        ScalarKind::Uint32 => {
+            let v = (read_varint_at(raw, pos)? & 0xFFFF_FFFF) as i64;
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Uint64 => {
+            let v = read_varint_at(raw, pos)? as i64;
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Sint32 => {
+            let v = i64::from(decode_zigzag(read_varint_at(raw, pos)?) as i32);
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Sint64 => {
+            let v = decode_zigzag(read_varint_at(raw, pos)?);
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Bool => {
+            let b = read_bytes_slice(raw, pos, 1)?[0];
+            if b > 1 {
+                return Err(decode_exception("omnibuf: invalid bool byte"));
+            }
+            set_field_bool(obj, f, b != 0)
+        }
+        ScalarKind::Fixed32 => {
+            let b = read_bytes_slice(raw, pos, 4)?;
+            let v = i64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Fixed64 => {
+            let b = read_bytes_slice(raw, pos, 8)?;
+            let v = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as i64;
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Sfixed32 => {
+            let b = read_bytes_slice(raw, pos, 4)?;
+            let v = i64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Sfixed64 => {
+            let b = read_bytes_slice(raw, pos, 8)?;
+            let v = i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            set_field_long(obj, f, v)
+        }
+        ScalarKind::Float32 => {
+            let b = read_bytes_slice(raw, pos, 4)?;
+            let v = f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            set_field_double(obj, f, v)
+        }
+        ScalarKind::Float64 => {
+            let b = read_bytes_slice(raw, pos, 8)?;
+            let v = f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+            set_field_double(obj, f, v)
+        }
+        ScalarKind::String => {
+            let len = read_len_usize(raw, pos)?;
+            let bytes = read_bytes_slice(raw, pos, len)?;
+            if std::str::from_utf8(bytes).is_err() {
+                return Err(decode_exception("omnibuf: invalid UTF-8 string"));
+            }
+            let mut zs = ZendStr::new(bytes, false);
+            unsafe { ext_php_rs_set_known_valid_utf8(zs.as_mut_ptr()) };
+            set_field_zend_str(obj, f, zs)
+        }
+        ScalarKind::Bytes => {
+            let len = read_len_usize(raw, pos)?;
+            let bytes = read_bytes_slice(raw, pos, len)?;
+            let zs = ZendStr::new(bytes, false);
+            set_field_zend_str(obj, f, zs)
         }
     }
 }
@@ -541,6 +774,7 @@ fn read_elem_zval(
 fn decode_into_object(
     raw: &[u8],
     schema: &DecodeSchemaInfo,
+    schemas: Option<&[SchemaDef]>,
     obj: &mut ZendObject,
     depth: usize,
     limits: &mut DecodeLimits,
@@ -574,10 +808,7 @@ fn decode_into_object(
 
         if let FieldKind::Scalar(ScalarKind::Bool) = f.kind {
             if wt == WIRE_BOOL_FALSE || wt == WIRE_BOOL_TRUE {
-                let zval = (wt == WIRE_BOOL_TRUE)
-                    .into_zval(false)
-                    .map_err(|_| decode_exception("omnibuf: failed to build bool zval"))?;
-                set_field_zval(obj, f, zval)?;
+                set_field_bool(obj, f, wt == WIRE_BOOL_TRUE)?;
             } else {
                 pos = validate_value_with_limits(raw, pos, wt, depth, limits)?;
             }
@@ -591,14 +822,21 @@ fn decode_into_object(
 
         match f.kind {
             FieldKind::Scalar(scalar) => {
-                let zval = read_scalar_zval(raw, &mut pos, scalar)?;
-                set_field_zval(obj, f, zval)?;
+                decode_scalar_into_field(raw, &mut pos, scalar, obj, f)?;
             }
             FieldKind::SubMsg(sub_id) => {
                 let len = read_len_usize(raw, &mut pos)?;
                 let body = read_bytes_slice(raw, &mut pos, len)?;
-                let sub_schema = get_decode_info(sub_id)
-                    .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                let owned_sub;
+                let sub_schema: &DecodeSchemaInfo = if let Some(all) = schemas {
+                    &all.get(sub_id)
+                        .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?
+                        .decode_info
+                } else {
+                    owned_sub = get_decode_info(sub_id)
+                        .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                    &owned_sub
+                };
                 let mut merged = false;
                 if let Some(existing_zval) = read_field_zval_for_merge(obj, f)?
                     && existing_zval.is_object()
@@ -607,16 +845,14 @@ fn decode_into_object(
                     if let Some(existing_obj) = cloned.object_mut()
                         && std::ptr::eq(existing_obj.ce as *const _, sub_schema.ce as *const _)
                     {
-                        decode_into_object(body, &sub_schema, existing_obj, depth + 1, limits)?;
+                        decode_into_object(body, sub_schema, schemas, existing_obj, depth + 1, limits)?;
                         merged = true;
                     }
                 }
                 if !merged {
-                    let sub_obj = decode_new_object_with(body, &sub_schema, depth + 1, limits)?;
-                    let zval = sub_obj
-                        .into_zval(false)
-                        .map_err(|_| decode_exception("omnibuf: failed to build submsg zval"))?;
-                    set_field_zval(obj, f, zval)?;
+                    let sub_obj =
+                        decode_new_object_with(body, sub_schema, schemas, depth + 1, limits)?;
+                    set_field_object(obj, f, sub_obj)?;
                 }
             }
             FieldKind::Array(elem_kind) => {
@@ -663,18 +899,31 @@ fn decode_into_object(
                 {
                     existing_ht.to_owned()
                 } else {
-                    ZendHashTable::with_capacity(count.min(1024) as u32)
+                    ZendHashTable::with_capacity(count.min(65536) as u32)
                 };
 
                 match elem_kind {
                     ElemKind::SubMsg(sub_id) => {
-                        let sub_schema = get_decode_info(sub_id)
-                            .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                        let owned_sub;
+                        let sub_schema: &DecodeSchemaInfo = if let Some(all) = schemas {
+                            &all.get(sub_id)
+                                .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?
+                                .decode_info
+                        } else {
+                            owned_sub = get_decode_info(sub_id)
+                                .ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
+                            &owned_sub
+                        };
                         for _ in 0..count {
                             let slen = read_len_usize(body, &mut bpos)?;
                             let sbody = read_bytes_slice(body, &mut bpos, slen)?;
-                            let item_obj =
-                                decode_new_object_with(sbody, &sub_schema, depth + 1, limits)?;
+                            let item_obj = decode_new_object_with(
+                                sbody,
+                                sub_schema,
+                                schemas,
+                                depth + 1,
+                                limits,
+                            )?;
                             let item = item_obj.into_zval(false).map_err(|_| {
                                 decode_exception("omnibuf: failed to convert submessage object")
                             })?;
@@ -695,10 +944,7 @@ fn decode_into_object(
                 if bpos != body.len() {
                     return Err(decode_exception("omnibuf: trailing bytes in WireArray"));
                 }
-                let zval = ht
-                    .into_zval(false)
-                    .map_err(|_| decode_exception("omnibuf: failed to build array zval"))?;
-                set_field_zval(obj, f, zval)?;
+                set_field_hashtable(obj, f, ht)?;
             }
             FieldKind::Map { key, val: val_kind } => {
                 if depth + 1 > limits.max_depth {
@@ -734,22 +980,19 @@ fn decode_into_object(
                 {
                     existing_ht.to_owned()
                 } else {
-                    ZendHashTable::with_capacity(count.min(1024) as u32)
+                    ZendHashTable::with_capacity(count.min(65536) as u32)
                 };
 
                 for _ in 0..count {
                     let k = read_map_key(body, &mut bpos, key)?;
-                    let v = read_elem_zval(body, &mut bpos, val_kind, depth + 1, limits)?;
+                    let v = read_elem_zval(body, &mut bpos, val_kind, schemas, depth + 1, limits)?;
                     ht.insert(k, v)
                         .map_err(|_| decode_exception("omnibuf: failed to insert map entry"))?;
                 }
                 if bpos != body.len() {
                     return Err(decode_exception("omnibuf: trailing bytes in WireMap"));
                 }
-                let zval = ht
-                    .into_zval(false)
-                    .map_err(|_| decode_exception("omnibuf: failed to build map zval"))?;
-                set_field_zval(obj, f, zval)?;
+                set_field_hashtable(obj, f, ht)?;
             }
         }
     }
@@ -760,6 +1003,7 @@ fn decode_into_object(
 fn decode_new_object_with(
     raw: &[u8],
     schema: &DecodeSchemaInfo,
+    schemas: Option<&[SchemaDef]>,
     depth: usize,
     limits: &mut DecodeLimits,
 ) -> PhpResult<ZBox<ZendObject>> {
@@ -767,7 +1011,7 @@ fn decode_new_object_with(
         return Err(decode_exception("omnibuf: nesting depth limit exceeded"));
     }
     let mut obj = ZendObject::new(schema.ce);
-    decode_into_object(raw, schema, &mut obj, depth, limits)?;
+    decode_into_object(raw, schema, schemas, &mut obj, depth, limits)?;
     Ok(obj)
 }
 
@@ -782,7 +1026,7 @@ fn decode_new_object(
     }
     let schema =
         get_decode_info(schema_id).ok_or_else(|| decode_exception("omnibuf: invalid schema id"))?;
-    decode_new_object_with(raw, &schema, depth, limits)
+    decode_new_object_with(raw, &schema, None, depth, limits)
 }
 
 pub fn decode_with_schema(
@@ -805,5 +1049,25 @@ pub fn decode_with_schema(
         max_elements,
         elements_used: 0,
     };
+
+    let fast_res = with_schemas(|reg| {
+        let Some(s) = reg.schemas.get(schema_id) else {
+            return Some(Err(decode_exception("omnibuf: invalid schema id")));
+        };
+        if s.tree_all_direct_decode {
+            Some(decode_new_object_with(
+                raw,
+                &s.decode_info,
+                Some(&reg.schemas),
+                0,
+                &mut limits,
+            ))
+        } else {
+            None
+        }
+    });
+    if let Some(res) = fast_res {
+        return res;
+    }
     decode_new_object(raw, schema_id, 0, &mut limits)
 }

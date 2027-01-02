@@ -296,27 +296,98 @@ zend_fastcall! {
     }
 }
 
+#[inline(always)]
+fn write_fresh_retval_obj(retval: &mut Zval, obj: ZBox<ZendObject>) {
+    debug_assert_eq!(unsafe { retval.u1.v.type_ }, IS_NULL as u8);
+    retval.value.obj = obj.into_raw();
+    retval.u1.type_info = ZvalTypeFlags::ObjectEx.bits();
+}
+
+zend_fastcall! {
+    extern fn fast_native_decode(ex: &mut ExecuteData, retval: &mut Zval) {
+        let num_args = unsafe { ex.This.u2.num_args };
+        if !(2..=4).contains(&num_args) {
+            unsafe { zend_wrong_parameters_count_error(2, 4) };
+            return;
+        }
+        let Some(arg0) = (unsafe { ex.zend_call_arg(0) }) else {
+            decode_exception("omnibuf: missing schemaId argument").throw();
+            return;
+        };
+        let v0 = arg0.dereference();
+        if unsafe { v0.u1.v.type_ } != IS_LONG as u8 {
+            decode_exception("omnibuf: schemaId must be an integer").throw();
+            return;
+        }
+        let schema_id = unsafe { v0.value.lval };
+
+        let Some(arg1) = (unsafe { ex.zend_call_arg(1) }) else {
+            decode_exception("omnibuf: missing raw argument").throw();
+            return;
+        };
+        let v1 = arg1.dereference();
+        if unsafe { v1.u1.v.type_ } != IS_STRING as u8 {
+            decode_exception("omnibuf: second argument must be a string").throw();
+            return;
+        }
+        let raw_zstr = unsafe { &*v1.value.str_ };
+        let raw = unsafe {
+            std::slice::from_raw_parts(raw_zstr.val.as_ptr() as *const u8, raw_zstr.len)
+        };
+
+        let max_depth = if num_args >= 3 {
+            match unsafe { ex.zend_call_arg(2) } {
+                Some(zv) => {
+                    let v = zv.dereference();
+                    let ty = unsafe { v.u1.v.type_ };
+                    if ty == IS_LONG as u8 {
+                        unsafe { v.value.lval }
+                    } else if ty == IS_NULL as u8 {
+                        32
+                    } else {
+                        decode_exception("omnibuf: maxDepth must be an integer").throw();
+                        return;
+                    }
+                }
+                None => 32,
+            }
+        } else {
+            32
+        };
+
+        let max_elements = if num_args >= 4 {
+            match unsafe { ex.zend_call_arg(3) } {
+                Some(zv) => {
+                    let v = zv.dereference();
+                    let ty = unsafe { v.u1.v.type_ };
+                    if ty == IS_LONG as u8 {
+                        unsafe { v.value.lval }
+                    } else if ty == IS_NULL as u8 {
+                        1_000_000
+                    } else {
+                        decode_exception("omnibuf: maxElements must be an integer").throw();
+                        return;
+                    }
+                }
+                None => 1_000_000,
+            }
+        } else {
+            1_000_000
+        };
+
+        match decode::decode_with_schema(schema_id, raw, max_depth, max_elements) {
+            Ok(obj) => write_fresh_retval_obj(retval, obj),
+            Err(exc) => exc.throw(),
+        }
+    }
+}
+
 #[php_function]
 pub fn omnibuf_native_register_schema(
     class_name: String,
     fields: &ZendHashTable,
 ) -> PhpResult<i64> {
     schema::register_schema(class_name, fields)
-}
-
-#[php_function]
-pub fn omnibuf_native_decode(
-    schema_id: i64,
-    raw: BinarySlice<'_, u8>,
-    max_depth: Option<i64>,
-    max_elements: Option<i64>,
-) -> PhpResult<ZBox<ZendObject>> {
-    decode::decode_with_schema(
-        schema_id,
-        raw.as_ref(),
-        max_depth.unwrap_or(32),
-        max_elements.unwrap_or(1_000_000),
-    )
 }
 
 #[php_function]
@@ -416,12 +487,20 @@ pub fn get_module(module: ModuleBuilder) -> ModuleBuilder {
         .required_args(2)
         .returns(DataType::String, false, false);
 
+    let native_decode_fn = FunctionBuilder::new("omnibuf_native_decode", fast_native_decode)
+        .arg(Arg::new("schemaId", DataType::Long))
+        .arg(Arg::new("raw", DataType::String))
+        .arg(Arg::new("maxDepth", DataType::Long).allow_null().default("null"))
+        .arg(Arg::new("maxElements", DataType::Long).allow_null().default("null"))
+        .required_args(2)
+        .returns(DataType::Object("".into()), false, false);
+
     module
         .startup_function(minit)
         .request_shutdown_function(rshutdown)
         .function(wrap_function!(omnibuf_native_register_schema))
         .function(native_encode_fn)
-        .function(wrap_function!(omnibuf_native_decode))
+        .function(native_decode_fn)
         .function(wrap_function!(omnibuf_native_opaque_locate_last))
         .function(wrap_function!(omnibuf_native_opaque_get_string))
         .function(wrap_function!(omnibuf_native_opaque_get_uint64))
